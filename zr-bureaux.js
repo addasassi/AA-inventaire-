@@ -13,6 +13,7 @@
     [4,'Oum El Bouaghi','أم البواقي','Aïn El Beïda','عين البيضاء','Tahsise El Amel, en face le collège Koshari, Aïn El Beïda, Oum El Bouaghi','تحصيص الأمل - مقابل متوسطة كوشاري، عين البيضاء، أم البواقي','0698.63.12.34','0660.73.74.74','0660.73.74.78'],
     [4,'Oum El Bouaghi','أم البواقي','Oum El Bouaghi - Centre ville','أم البواقي - المدينة','N°392 cité Ennacer','رقم 392 حي الناصر','0698.63.12.34','0672.96.10.16','0770.07.29.11'],
     [5,'Batna','باتنة','Batna','باتنة','Les allées Jadida Erriad - à côté supérette El Bahja','الرياض - بجانب سوبيرات البهجة','0659.78.12.34','0770.55.52.45','0770.55.80.86 / 0770.59.90.81 / 0770.61.01.55'],
+    [5,'Batna','باتنة','Barika','بريكة','Hay Mosquée El Rahma, rue Belkhanfar Meftah, Barika - rue Dallas','حي مسجد الرحمة، شارع بلخنفر مفتاح، بلدية بريكة - شارع دالاس','0770.11.37.88','0770.50.37.70','0770.11.69.41'],
     [5,'Batna','باتنة','Aïn Touta','عين التوتة','Rue Louchane Tahar, cité Essetta N°29, Aïn Touta - jardin Essetta','شارع لوشان الطاهر حي السطا رقم 29، بلدية عين التوتة - حديقة السطا','0770.06.00.84','0770.06.00.93','0770.39.22.00'],
     [6,'Béjaïa','بجاية','Béjaïa','بجاية','Edimco, Cité Somacob','ايدمكو حي سوماكوب','0698.86.12.34','0770.60.34.02','0770.14.38.12'],
     [6,'Béjaïa','بجاية','Akbou','أقبو','Gare ferroviaire, à côté salle des fêtes Hadad','محطة السكة الحديدية، أمام قاعة الحفلات حداد','0770.10.46.84','0770.10.45.78','0770.10.46.92 / 0770.10.48.23'],
@@ -122,7 +123,8 @@
         if(v < 13){ ch = addrFromDefault([[22, 'Sidi Bel Abbès']]) || ch;   // nouvelle adresse + numéros (affiche ZR nov. 2026)
           const o = list.find(x => Number(x.n) === 22 && norm(x.name) === norm('Sidi Bel Abbès'));
           if(o){ o.com = '0550.96.01.64'; o.rec = '0550.96.01.48'; o.desk = '0550.96.52.12'; ch = true; } }
-        if(ch || v < 13) save().catch(()=>{});
+        if(v < 14) ch = addFromDefault([[5, 'Barika']]) || ch;   // nouveau bureau : Barika (Batna, déc. 2026)
+        if(ch || v < 14) save().catch(()=>{});
       }
     }catch(e){}
     loaded = true;
@@ -173,7 +175,7 @@
     return changed;
   }
   async function save(){
-    await db.collection('meta').doc('zrBureaux').set({v: 13, list, updatedAt: new Date().toISOString(), by: (currentUser && (currentUser.name || currentUser.username)) || ''});
+    await db.collection('meta').doc('zrBureaux').set({v: 14, list, updatedAt: new Date().toISOString(), by: (currentUser && (currentUser.name || currentUser.username)) || ''});
   }
 
   function css(){
