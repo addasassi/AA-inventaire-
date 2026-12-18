@@ -19,6 +19,8 @@
   const UPD = P.CapacitorUpdater;
   const WEB_JSON = 'https://github.com/addasassi/AA-inventaire-/releases/download/web/web.json';
   window.isBundledApp = !!UPD && location.hostname === 'localhost';
+  window.appUpdInfo = () => 'Version ' + (window.APP_WEB_VERSION || '?') + ' · ' + location.hostname + (UPD ? '' : ' · module de mise à jour absent');
+  if(!UPD) window.checkAppUpdate = async () => ({msg: location.hostname === 'localhost' ? '❌ Module de mise à jour absent : installez la dernière APK' : 'ℹ️ Ancienne application (chargée depuis Internet) : installez la nouvelle APK depuis le lien'});
   if(UPD){
     try{ UPD.notifyAppReady().catch(() => {}); }catch(e){}   // « cette version démarre bien » (sinon retour à l'ancienne)
     let busy = false, lastCheck = 0, ready = null;
@@ -43,7 +45,14 @@
       try{
         const H = P.CapacitorHttp;
         let j = null;
-        if(H){ const r = await H.get({url: WEB_JSON + '?t=' + Date.now(), responseType: 'json'}); j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
+        window.appUpdState = {msg: '⏳ Lecture de la dernière version…'};
+        if(H){
+          const r = await H.get({url: WEB_JSON + '?t=' + Date.now(), responseType: 'text'});
+          if(r.status && r.status >= 400) throw new Error('web.json HTTP ' + r.status);
+          j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+        } else {
+          j = await (await fetch(WEB_JSON + '?t=' + Date.now(), {cache: 'no-store'})).json();
+        }
         const cur = window.APP_WEB_VERSION || '';
         if(!j || !j.version) throw new Error('liste des versions illisible');
         if(j.version === cur) window.appUpdState = {msg: '✅ Application à jour', ok: true};
@@ -52,14 +61,20 @@
           window.appUpdState = {msg: '⏳ Téléchargement de la mise à jour…'};
           const list = await UPD.list().catch(() => ({bundles: []}));
           let b = (list.bundles || []).find(x => x.version === j.version && x.status === 'success');
-          if(!b) b = await UPD.download({url: j.url, version: j.version});
+          if(!b){
+            window.appUpdState = {msg: '⏳ Téléchargement de la mise à jour (' + j.version + ')…'};
+            try{ b = await UPD.download({url: j.url, version: j.version}); }
+            catch(e){ throw new Error('téléchargement : ' + (e && e.message || e)); }
+          }
           await UPD.next({id: b.id});      // utilisée à la prochaine ouverture
           ready = b; banner();
           window.appUpdState = {msg: '🔄 Mise à jour prête', ok: true};
         }
-      }catch(e){ window.appUpdState = {msg: '❌ ' + String(e && e.message || e).slice(0, 160)}; }
+      }catch(e){ window.appUpdState = {msg: '❌ ' + String(e && e.message || e).slice(0, 220)}; }
       busy = false;
     }
+    try{ UPD.addListener('downloadFailed', e => { window.appUpdState = {msg: '❌ Téléchargement échoué (' + (e && e.version || '') + ')'}; }); }catch(e){}
+    try{ UPD.addListener('updateFailed', e => { window.appUpdState = {msg: '❌ La mise à jour n\'a pas démarré — retour à la version précédente'}; }); }catch(e){}
     window.checkAppUpdate = async () => {
       await checkUpdate(true);
       if(ready) UPD.set({id: ready.id}).catch(() => location.reload());   // appliquer tout de suite

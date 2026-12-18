@@ -1165,9 +1165,9 @@
     </div>
     <script>
     (function(){
-      if(!window.isBundledApp) return;
+      if(!window.isNativeApp) return;
       document.querySelectorAll('.native-only-upd').forEach(e=> e.style.display = '');
-      document.getElementById('app-ver-line').textContent = 'Version : ' + (window.APP_WEB_VERSION || '?');
+      document.getElementById('app-ver-line').textContent = window.appUpdInfo ? window.appUpdInfo() : ('Version : ' + (window.APP_WEB_VERSION || '?'));
       window.appUpdNow = async b => { b.disabled = true; const m = document.getElementById('app-upd-msg'); m.textContent = '⏳ Vérification…';
         const st = await window.checkAppUpdate(); m.textContent = st.msg; b.disabled = false; };
     })();
