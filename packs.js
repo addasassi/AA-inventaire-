@@ -71,127 +71,157 @@
   `;
   document.head.appendChild(st);
 
+  const st2 = document.createElement('style');
+  st2.textContent = `
+  .pc-model{background:var(--card,#fff);border:1px solid var(--line,#ddd);border-radius:14px;padding:10px;margin-bottom:12px;}
+  .pc-model h4{margin:0 0 8px;font-size:14.5px;display:flex;align-items:center;gap:8px;}
+  .pc-model h4 .ok{margin-left:auto;font-size:12px;color:#1f7a45;}
+  .pc-model h4 .need{margin-left:auto;font-size:12px;color:var(--danger,#a4483f);}
+  .pc-opts{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;}
+  .pc-opt{flex:0 0 92px;border:2px solid transparent;border-radius:12px;overflow:hidden;background:var(--cream,#f6efe9);position:relative;cursor:pointer;}
+  .pc-opt img{width:100%;aspect-ratio:1;object-fit:cover;display:block;}
+  .pc-opt .t{font-size:11px;font-weight:700;padding:4px 5px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .pc-opt .s{font-size:10.5px;padding:0 5px 5px;opacity:.7;}
+  .pc-opt.on{border-color:#7b2ff7;box-shadow:0 0 0 2px rgba(123,47,247,.25);}
+  .pc-opt.on::after{content:"✓";position:absolute;top:5px;right:5px;width:22px;height:22px;border-radius:50%;background:#7b2ff7;color:#fff;font-weight:900;font-size:13px;display:flex;align-items:center;justify-content:center;}
+  .pc-foot{position:sticky;bottom:0;background:var(--cream,#f6efe9);padding:10px 0 4px;display:flex;gap:10px;align-items:center;}
+  .pc-foot .pr{font-weight:800;font-size:17px;flex:1;}
+  .pc-foot button{flex:1.4;}
+  `;
+  document.head.appendChild(st2);
+
   /* ---------- outils ---------- */
   const esc = s => (typeof escapeHtml === 'function') ? escapeHtml(String(s == null ? '' : s)) : String(s == null ? '' : s);
   const money = n => (Math.round(Number(n) || 0)).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ');
   const isAdmin = () => !!(currentUser && currentUser.role === 'admin');
   const ph = () => (typeof placeholderImg === 'function') ? placeholderImg() : '';
+  const findPack = id => packs.find(x=> x.id === id);
 
-  // une pièce d'un pack → la pièce réelle du stock (le code passe avant l'index : les couleurs peuvent bouger)
-  function resolvePart(part){
-    const p = products.find(x=> x.id === part.productId);
-    if(!p) return null;
-    let ci = (part.colorIndex === undefined || part.colorIndex === null) ? null : Number(part.colorIndex);
-    if(part.code){
-      if(String(p.code || '') === String(part.code)) ci = null;
-      else {
-        const k = (p.colors || []).findIndex(c=> c && String(c.code || '') === String(part.code));
-        if(k >= 0) ci = k;
-      }
-    }
-    const c = ci !== null ? (p.colors || [])[ci] : null;
+  // un pack = une liste de MODÈLES (chaque modèle une seule fois) ; la couleur se choisit à la commande
+  function packModelIds(pk){
+    const seen = new Set(), out = [];
+    (pk.items || []).forEach(it=>{ if(it && it.productId && !seen.has(it.productId)){ seen.add(it.productId); out.push(it.productId); } });
+    return out;
+  }
+  // les pièces d'un modèle : photo de vitrine (ci = null) + chaque couleur
+  function pieceOf(p, ci){
+    const c = ci === null ? null : (p.colors || [])[ci];
     if(ci !== null && !c) return null;
     const price = c && c.price != null && c.price !== '' ? c.price : p.price;
     const cost = c && c.cost != null ? c.cost : (p.cost || 0);
-    return {
-      p, ci, c,
+    return {p, ci, c,
       name: ci !== null ? colorLabel(p.name, ci) : p.name,
-      img: (c ? c.img : p.img) || '',
+      cname: (c ? c.name : p.colorName) || '',
+      img: (c ? c.img : p.img) || p.img || '',
       stock: Math.max(0, Number(c ? c.qty : p.qty) || 0),
       price: Number(price) || 0, cost: Number(cost) || 0,
       code: (c ? c.code : p.code) || '',
-      lightKey: c ? String(c.code || (p.id + '-' + (ci + 1))) : String(p.code || (p.id + '-0')),
-      q: Math.max(1, parseInt(part.qty, 10) || 1)
-    };
+      lightKey: c ? String(c.code || (p.id + '-' + (ci + 1))) : String(p.code || (p.id + '-0'))};
   }
-  function resolvePack(pk){
-    const parts = (pk.items || []).map(resolvePart);
-    return {parts, broken: parts.some(x=> !x)};
+  function piecesOf(p){
+    const out = [pieceOf(p, null)];
+    (p.colors || []).forEach((c, i)=>{ if(c) out.push(pieceOf(p, i)); });
+    return out.filter(Boolean);
+  }
+  function modelsOf(pk){
+    return packModelIds(pk).map(id=> products.find(x=> x.id === id) || null);
+  }
+  const modelStock = p => piecesOf(p).reduce((t, x)=> t + x.stock, 0);
+  function priceRange(p){
+    const ps = piecesOf(p).map(x=> x.price);
+    return {min: Math.min(...ps), max: Math.max(...ps)};
   }
   function normalPrice(pk){
-    return (pk.items || []).reduce((t, it)=>{ const r = resolvePart(it); return t + (r ? r.price * r.q : 0); }, 0);
+    return modelsOf(pk).reduce((t, p)=> t + (p ? priceRange(p).min : 0), 0);
   }
-  const findPack = id => packs.find(x=> x.id === id);
 
-  /* ---------- panier : combien de pièces sont déjà prises ---------- */
-  function partsHeldByPacks(productId, ci, exceptKey){
+  /* ---------- clés du panier : pack::<id>::<choix> (choix = v ou n° de couleur, par modèle) ---------- */
+  const enc = ci => ci === null ? 'v' : String(ci);
+  const dec = s => s === 'v' ? null : parseInt(s, 10);
+  function makePackKey(pk, choices){ return PK + pk.id + '::' + choices.map(enc).join(','); }
+  function parsePackKey(key){
+    const rest = key.slice(PK.length), i = rest.indexOf('::');
+    const id = i < 0 ? rest : rest.slice(0, i);
+    const choices = i < 0 ? [] : rest.slice(i + 2).split(',').filter(x=> x !== '').map(dec);
+    return {id, choices};
+  }
+  // pack + choix → pièces réelles (null si un modèle / une couleur n'existe plus)
+  function chosenPieces(key){
+    const {id, choices} = parsePackKey(key);
+    const pk = findPack(id);
+    if(!pk) return {pk: null, pieces: null};
+    const models = modelsOf(pk);
+    if(models.some(p=> !p) || choices.length !== models.length) return {pk, pieces: null};
+    const pieces = models.map((p, k)=> pieceOf(p, choices[k]));
+    return {pk, pieces: pieces.some(x=> !x) ? null : pieces};
+  }
+
+  /* ---------- panier : ce qui est déjà pris ---------- */
+  function heldByPacks(productId, ci, exceptKey){
     let n = 0;
     Object.keys(cart || {}).forEach(k=>{
       if(!k.startsWith(PK) || k === exceptKey) return;
-      const pk = findPack(k.slice(PK.length)); if(!pk) return;
-      (pk.items || []).forEach(it=>{
-        const r = resolvePart(it);
-        if(r && r.p.id === productId && (r.ci ?? null) === (ci ?? null)) n += r.q * (cart[k] || 0);
-      });
+      const {pieces} = chosenPieces(k); if(!pieces) return;
+      pieces.forEach(x=>{ if(x.p.id === productId && x.ci === (ci ?? null)) n += (cart[k] || 0); });
     });
     return n;
   }
-  function heldDirect(productId, ci){
-    const key = makeCartKey(productId, ci);
-    return cart[key] || 0;
-  }
-  // nombre de packs encore possibles (stock − ce qui est déjà dans le panier hors ce pack)
-  function packMax(pk, useCart){
-    const {parts, broken} = resolvePack(pk);
-    if(broken || !parts.length) return 0;
-    let max = Infinity;
-    parts.forEach(r=>{
-      // la même pièce peut apparaître deux fois dans un pack : on additionne
-      const need = parts.filter(o=> o.p.id === r.p.id && o.ci === r.ci).reduce((t,o)=> t + o.q, 0);
-      let avail = r.stock;
-      if(useCart) avail -= heldDirect(r.p.id, r.ci) + partsHeldByPacks(r.p.id, r.ci, PK + pk.id);
-      max = Math.min(max, Math.floor(Math.max(0, avail) / need));
-    });
-    return max === Infinity ? 0 : max;
+  const heldDirect = (productId, ci)=> cart[makeCartKey(productId, ci)] || 0;
+  const freeOf = (x, exceptKey)=> x.stock - heldDirect(x.p.id, x.ci) - heldByPacks(x.p.id, x.ci, exceptKey);
+  // combien de packs possibles avec le stock (chaque modèle : toutes couleurs confondues)
+  function packMax(pk){
+    const models = modelsOf(pk);
+    if(!models.length || models.some(p=> !p)) return 0;
+    return Math.min(...models.map(modelStock));
   }
   function missingLabel(pk){
-    const {parts, broken} = resolvePack(pk);
-    if(broken) return 'article supprimé';
-    const out = parts.filter(r=> r.stock < r.q);
-    return out.map(r=> r.name).join(', ');
+    const models = modelsOf(pk);
+    if(models.some(p=> !p)) return 'modèle supprimé';
+    return models.filter(p=> modelStock(p) <= 0).map(p=> p.name).join(', ');
   }
 
-  window.packHeld = (productId, ci)=> partsHeldByPacks(productId, ci === undefined ? null : ci, null);
+  window.packHeld = (productId, ci)=> heldByPacks(productId, ci === undefined ? null : ci, null);
   window.isPackKey = k => typeof k === 'string' && k.startsWith(PK);
   window.packCartInfo = key=>{
-    const pk = findPack(key.slice(PK.length));
+    const {pk, pieces} = chosenPieces(key);
     if(!pk) return {name: '📦 Pack supprimé', price: 0, img: '', productId: null, colorIndex: null};
-    const {parts} = resolvePack(pk);
     return {
-      name: '📦 ' + pk.name, price: Number(pk.price) || 0, img: pk.img || (parts[0] && parts[0].img) || '',
-      detail: parts.map(r=> r ? (r.q > 1 ? r.q + '× ' : '') + r.name : '?').join(' + '),
+      name: '📦 ' + pk.name, price: Number(pk.price) || 0, img: pk.img || (pieces && pieces[0] && pieces[0].img) || '',
+      detail: pieces ? pieces.map(x=> x.name + (x.cname ? ' (' + x.cname + ')' : '')).join(' + ') : '⚠️ modèle ou couleur supprimé',
       productId: null, colorIndex: null, isPack: true
     };
   };
   window.packSetQty = (key, delta)=>{
-    const pk = findPack(key.slice(PK.length));
     const cur = cart[key] || 0;
     if(delta > 0){
-      if(!pk){ toast('Ce pack n\'existe plus', true); return; }
-      const max = packMax(pk, true) - cur;
-      if(max < 1){ toast('Stock insuffisant pour ce pack (' + (missingLabel(pk) || 'pièces déjà prises') + ')', true); return; }
+      const {pk, pieces} = chosenPieces(key);
+      if(!pk || !pieces){ toast('Ce pack a changé — retirez-le et ajoutez-le à nouveau', true); return; }
+      const low = pieces.find(x=> freeOf(x, key) - cur < 1);
+      if(low){ toast('Stock insuffisant : ' + low.name, true); return; }
     }
     const next = Math.max(0, cur + delta);
     if(next === 0) delete cart[key]; else cart[key] = next;
     renderCart();
     if(window.orderPacksOpen) renderOrderPacks();
   };
-  // à l'enregistrement de la commande : un pack → ses pièces, au prix du pack réparti
-  window.packExpand = (key, n)=>{
-    const pk = findPack(key.slice(PK.length));
-    if(!pk) return {error: 'Un pack de la commande a été supprimé'};
-    const {parts, broken} = resolvePack(pk);
-    if(broken || !parts.length) return {error: 'Le pack « ' + pk.name + ' » contient un article supprimé'};
+  // pack + couleurs choisies → lignes de commande, prix du pack réparti selon le prix normal des pièces
+  function splitPrice(pk, pieces){
     const price = Number(pk.price) || 0;
-    const W = parts.reduce((t, r)=> t + r.price * r.q, 0);
+    const W = pieces.reduce((t, x)=> t + x.price, 0);
     let rest = price;
-    const lines = parts.map((r, i)=>{
-      let share = i === parts.length - 1 ? rest
-        : Math.round(W > 0 ? price * (r.price * r.q) / W : price * r.q / parts.reduce((t,o)=> t + o.q, 0));
+    return pieces.map((x, i)=>{
+      const share = i === pieces.length - 1 ? rest : Math.round(W > 0 ? price * x.price / W : price / pieces.length);
       rest -= share;
-      return {r, qty: r.q * n, unit: share / r.q};
+      return share;
     });
-    return {pack: pk, lines, total: price * n};
+  }
+  window.packExpand = (key, n)=>{
+    const {pk, pieces} = chosenPieces(key);
+    if(!pk) return {error: 'Un pack de la commande a été supprimé'};
+    if(!pieces) return {error: 'Le pack « ' + pk.name + ' » a changé (modèle ou couleur supprimé)'};
+    const shares = splitPrice(pk, pieces);
+    return {pack: pk, total: (Number(pk.price) || 0) * n,
+      lines: pieces.map((x, i)=> ({r: x, qty: n, unit: shares[i]}))};
   };
 
   /* ---------- Firestore ---------- */
@@ -199,7 +229,6 @@
     if(!FIREBASE_OK || !db) return;
     db.collection('meta').doc('packs').onSnapshot(d=>{
       packs = (d.exists && Array.isArray(d.data().list)) ? d.data().list : [];
-      packsLoaded = true;
       refreshAll();
       if(typeof scheduleStockLight === 'function') scheduleStockLight();
     }, ()=>{});
@@ -213,16 +242,12 @@
       return true;
     }catch(e){ warnStorage(); return false; }
   }
-  // pour le catalogue client (stock léger) : packs + clés des pièces
-  window.packsLight = ()=> packs.map(pk=>{
-    const {parts, broken} = resolvePack(pk);
-    if(broken) return null;
-    return {id: pk.id, n: pk.name, p: Number(pk.price) || 0, o: pk.order || 0,
-      parts: parts.map(r=> ({k: r.lightKey, q: r.q, n: r.p.name, c: (r.c ? r.c.name : r.p.colorName) || ''}))};
-  }).filter(Boolean);
+  // pour le catalogue client : chaque pack = ses modèles (le catalogue montre leurs couleurs en stock)
+  window.packsLight = ()=> packs.map(pk=> ({id: pk.id, n: pk.name, p: Number(pk.price) || 0, o: pk.order || 0, m: packModelIds(pk)}));
 
   function refreshAll(){
-    if(document.getElementById('packsModal') && document.getElementById('packsModal').classList.contains('show')) renderPacksPage();
+    const pg = document.getElementById('packsModal');
+    if(pg && pg.classList.contains('show')) renderPacksPage();
     if(window.orderPacksOpen && document.getElementById('orderCatProducts') && document.getElementById('orderCatProducts').style.display !== 'none') renderOrderPacks();
     const cf = document.getElementById('catFolders');
     if(cf && cf.style.display !== 'none' && typeof renderCatFolders === 'function' && document.getElementById('view-liste').classList.contains('active')) renderCatFolders();
@@ -231,23 +256,25 @@
   }
 
   /* ---------- couverture d'un pack ---------- */
+  function modelCover(p){
+    if(!p) return '';
+    const v = typeof vitrineView === 'function' ? vitrineView(p) : null;
+    return (v && v.img) || p.img || '';
+  }
   function coverHtml(pk){
     if(pk.img) return `<div class="pk-cover one"><img src="${pk.img}"></div>`;
-    const imgs = (pk.items || []).map(resolvePart).filter(Boolean).map(r=> r.img).filter(Boolean).slice(0, 4);
+    const imgs = modelsOf(pk).map(modelCover).filter(Boolean).slice(0, 4);
     if(!imgs.length) return `<div class="pk-cover one"><img src="${ph()}"></div>`;
     if(imgs.length === 1) return `<div class="pk-cover one"><img src="${imgs[0]}"></div>`;
     if(imgs.length === 3) imgs.push(imgs[0]);
     return `<div class="pk-cover">${imgs.map(s=> `<img src="${s}">`).join('')}</div>`;
   }
   function partsText(pk){
-    return (pk.items || []).map(it=>{ const r = resolvePart(it); return r ? (r.q > 1 ? r.q + '× ' : '') + esc(r.name) : '<b style="color:var(--danger)">article supprimé</b>'; }).join(' + ');
+    return modelsOf(pk).map(p=> p ? esc(p.name) : '<b style="color:var(--danger)">modèle supprimé</b>').join(' + ');
   }
 
-  /* ---------- Inventaire : raccourci + page Packs ---------- */
+  /* ---------- Inventaire : page Packs ---------- */
   window.packsCount = ()=> packs.length;
-  window.packsStockBar = ()=> `<div class="out-shortcut has packs-shortcut" onclick="openPacksPage()" style="border-color:#b48fd0;">
-      <span class="os-ico">📦</span><span class="os-txt">Packs</span><span class="os-count" style="background:#7b4fa0;">${packs.length}</span>
-    </div>`;
 
   function ensurePage(){
     if(document.getElementById('packsModal')) return;
@@ -260,14 +287,16 @@
     e.id = 'packEditModal'; e.className = 'pk-overlay'; e.style.zIndex = 9005;
     e.innerHTML = `<div class="pk-head"><button onclick="closePackEditor()">←</button><h3 id="pe-title">Nouveau pack</h3></div>
       <div class="pk-body">
-        <div class="pk-field"><label>Nom du pack</label><input type="text" id="pe-name" placeholder="ex : Pack 2 pyjamas"></div>
+        <div class="pk-field"><label>Nom du pack</label><input type="text" id="pe-name" placeholder="ex : Pack pyjama + nuisette"></div>
         <div class="pk-field"><label>Prix du pack (DA)</label><input type="number" id="pe-price" inputmode="numeric" placeholder="ex : 3500"></div>
         <div class="pk-field"><label>Photo du pack (facultatif)</label>
           <div class="pk-photo"><img id="pe-img"><label class="btn">📷 Choisir<input type="file" accept="image/*" id="pe-file" style="display:none"></label><button id="pe-img-del" type="button">Retirer</button></div>
-          <div style="font-size:12px;opacity:.7;margin-top:4px;">Sans photo, le catalogue montre les photos des pièces.</div>
+          <div style="font-size:12px;opacity:.7;margin-top:4px;">Sans photo, le catalogue montre les photos des modèles.</div>
         </div>
-        <div class="pk-field"><label>Pièces du pack</label><div id="pe-parts"></div>
-          <button class="pk-add" type="button" onclick="openPackPicker()">+ Ajouter une pièce</button>
+        <div class="pk-field"><label>Modèles du pack</label>
+          <div style="font-size:12px;opacity:.7;margin:-2px 0 8px;">La couleur de chaque modèle se choisit au moment de la commande.</div>
+          <div id="pe-parts"></div>
+          <button class="pk-add" type="button" onclick="openPackPicker()">+ Ajouter un modèle</button>
           <div class="pk-sum" id="pe-sum"></div>
         </div>
         <div class="pk-save"><button class="btn-secondary" type="button" onclick="closePackEditor()">Annuler</button><button class="btn-primary" type="button" id="pe-save">Enregistrer</button></div>
@@ -276,8 +305,8 @@
 
     const k = document.createElement('div');
     k.id = 'packPickModal'; k.className = 'pk-overlay'; k.style.zIndex = 9010;
-    k.innerHTML = `<div class="pk-head"><button onclick="document.getElementById('packPickModal').classList.remove('show')">←</button><h3>Choisir une pièce</h3><button onclick="document.getElementById('packPickModal').classList.remove('show')">OK</button></div>
-      <div class="pk-body"><div class="pk-field"><input type="text" id="pp-search" placeholder="🔍 Rechercher (nom, code)"></div><div class="pk-chips" id="pp-chips"></div><div class="pk-grid" id="pp-grid"></div></div>`;
+    k.innerHTML = `<div class="pk-head"><button onclick="document.getElementById('packPickModal').classList.remove('show')">←</button><h3>Choisir les modèles</h3><button onclick="document.getElementById('packPickModal').classList.remove('show')">OK</button></div>
+      <div class="pk-body"><div class="pk-field"><input type="text" id="pp-search" placeholder="🔍 Rechercher un modèle"></div><div class="pk-chips" id="pp-chips"></div><div class="pk-grid" id="pp-grid"></div></div>`;
     document.body.appendChild(k);
 
     document.getElementById('pe-file').addEventListener('change', async ev=>{
@@ -307,11 +336,11 @@
     const wrap = document.getElementById('pk-list'); if(!wrap) return;
     document.getElementById('pk-new').style.display = isAdmin() ? '' : 'none';
     if(!packs.length){
-      wrap.innerHTML = `<div class="pk-empty">Aucun pack pour le moment.${isAdmin() ? '<br>Appuyez sur <b>+ Nouveau</b> pour créer un pack (ex : 2 pyjamas à prix spécial).' : ''}</div>`;
+      wrap.innerHTML = `<div class="pk-empty">Aucun pack pour le moment.${isAdmin() ? '<br>Appuyez sur <b>+ Nouveau</b> pour créer un pack (ex : pyjama + nuisette à prix spécial).' : ''}</div>`;
       return;
     }
     wrap.innerHTML = packs.map(pk=>{
-      const max = packMax(pk, false), normal = normalPrice(pk);
+      const max = packMax(pk), normal = normalPrice(pk);
       const av = max > 0 ? `<span class="pk-av">✅ ${max} pack${max > 1 ? 's' : ''} disponible${max > 1 ? 's' : ''}</span>`
         : `<span class="pk-av out">⚠️ Indisponible — ${esc(missingLabel(pk) || 'rupture')}</span>`;
       return `<div class="pk-card">${coverHtml(pk)}<div class="pk-info">
@@ -330,7 +359,7 @@
     ensurePage();
     const pk = id ? findPack(id) : null;
     edit = pk ? JSON.parse(JSON.stringify(pk)) : {id: 'pk' + Date.now().toString(36), name: '', price: '', img: '', items: [], order: packs.length + 1};
-    edit.isNew = !pk;
+    edit.models = pk ? packModelIds(pk) : [];
     document.getElementById('pe-title').textContent = pk ? 'Modifier le pack' : 'Nouveau pack';
     document.getElementById('pe-name').value = edit.name || '';
     document.getElementById('pe-price').value = edit.price || '';
@@ -343,30 +372,25 @@
     document.getElementById('pe-img').src = edit.img || ph();
     document.getElementById('pe-img-del').style.display = edit.img ? '' : 'none';
     const wrap = document.getElementById('pe-parts');
-    wrap.innerHTML = edit.items.length ? edit.items.map((it, i)=>{
-      const r = resolvePart(it);
-      if(!r) return `<div class="pk-row"><img src="${ph()}"><div class="nm">Article supprimé<small class="bad">à retirer du pack</small></div><div class="pk-qty"><button onclick="packEditQty(${i},-99)">✕</button></div></div>`;
-      return `<div class="pk-row"><img src="${r.img || ph()}"><div class="nm">${esc(r.name)}<small class="${r.stock < r.q ? 'bad' : ''}">${money(r.price)} DA · stock ${r.stock}</small></div>
-        <div class="pk-qty"><button onclick="packEditQty(${i},-1)">−</button><b>${r.q}</b><button onclick="packEditQty(${i},1)">+</button></div></div>`;
-    }).join('') : '<div style="font-size:13px;opacity:.7;margin-bottom:8px;">Aucune pièce : ajoutez les modèles qui composent le pack.</div>';
-    const normal = edit.items.reduce((t, it)=>{ const r = resolvePart(it); return t + (r ? r.price * r.q : 0); }, 0);
-    document.getElementById('pe-sum').innerHTML = edit.items.length ? `Prix normal des pièces : <b>${money(normal)} DA</b>` : '';
+    wrap.innerHTML = edit.models.length ? edit.models.map((id, i)=>{
+      const p = products.find(x=> x.id === id);
+      if(!p) return `<div class="pk-row"><img src="${ph()}"><div class="nm">Modèle supprimé<small class="bad">à retirer du pack</small></div><div class="pk-qty"><button onclick="packEditRemove(${i})">✕</button></div></div>`;
+      const st = modelStock(p), pr = priceRange(p), nc = piecesOf(p).filter(x=> x.stock > 0).length;
+      return `<div class="pk-row"><img src="${modelCover(p) || ph()}"><div class="nm">${esc(p.name)}<small class="${st <= 0 ? 'bad' : ''}">${pr.min === pr.max ? money(pr.min) : money(pr.min) + '–' + money(pr.max)} DA · ${st} en stock · ${nc} couleur${nc > 1 ? 's' : ''} dispo</small></div>
+        <div class="pk-qty"><button onclick="packEditRemove(${i})">✕</button></div></div>`;
+    }).join('') : '<div style="font-size:13px;opacity:.7;margin-bottom:8px;">Aucun modèle : ajoutez les modèles qui composent le pack.</div>';
+    const normal = edit.models.reduce((t, id)=>{ const p = products.find(x=> x.id === id); return t + (p ? priceRange(p).min : 0); }, 0);
+    document.getElementById('pe-sum').innerHTML = edit.models.length ? `Prix normal des modèles : <b>${money(normal)} DA</b>` : '';
   }
-  window.packEditQty = (i, d)=>{
-    const it = edit && edit.items[i]; if(!it) return;
-    it.qty = Math.max(0, (parseInt(it.qty, 10) || 1) + d);
-    if(it.qty === 0 || d <= -99) edit.items.splice(i, 1);
-    renderEditor();
-  };
+  window.packEditRemove = i=>{ if(!edit) return; edit.models.splice(i, 1); renderEditor(); };
   async function saveEditor(){
     if(!edit) return;
     const name = document.getElementById('pe-name').value.trim();
     const price = parseFloat(document.getElementById('pe-price').value);
     if(!name){ toast('Donnez un nom au pack', true); return; }
     if(!(price > 0)){ toast('Entrez le prix du pack', true); return; }
-    const units = edit.items.reduce((t, it)=> t + (parseInt(it.qty, 10) || 0), 0);
-    if(units < 2){ toast('Un pack doit contenir au moins 2 pièces', true); return; }
-    if(edit.items.some(it=> !resolvePart(it))){ toast('Retirez d\'abord l\'article supprimé', true); return; }
+    if(edit.models.length < 2){ toast('Un pack doit contenir au moins 2 modèles', true); return; }
+    if(edit.models.some(id=> !products.find(x=> x.id === id))){ toast('Retirez d\'abord le modèle supprimé', true); return; }
     const btn = document.getElementById('pe-save'); btn.disabled = true; const old = btn.textContent; btn.textContent = '⏳…';
     try{
       if(edit.newFull && FIREBASE_OK){
@@ -376,8 +400,7 @@
           edit.imgId = id; edit.imgTh = imgFnv(edit.img);
         }catch(e){ /* la miniature suffit */ }
       }
-      const pk = {id: edit.id, name, price, order: edit.order || 0,
-        items: edit.items.map(it=> ({productId: it.productId, code: it.code || '', colorIndex: it.colorIndex ?? null, qty: parseInt(it.qty, 10) || 1}))};
+      const pk = {id: edit.id, name, price, order: edit.order || 0, items: edit.models.map(id=> ({productId: id}))};
       if(edit.img){ pk.img = edit.img; if(edit.imgId){ pk.imgId = edit.imgId; pk.imgTh = edit.imgTh; } }
       const list = packs.filter(x=> x.id !== pk.id);
       const at = packs.findIndex(x=> x.id === pk.id);
@@ -398,7 +421,7 @@
     renderPacksPage();
   };
 
-  /* ---------- Choix des pièces ---------- */
+  /* ---------- Choix des modèles (toucher = ajouter / retirer) ---------- */
   let pickCat = null;
   window.openPackPicker = ()=>{
     if(!pickCat) pickCat = (CATS && CATS[0]) || null;
@@ -406,40 +429,28 @@
     document.getElementById('packPickModal').classList.add('show');
     renderPicker();
   };
-  function allPieces(){
-    const out = [];
-    products.forEach(p=>{
-      if(!p) return;
-      out.push({p, ci: null, name: p.name, img: p.img, qty: Number(p.qty) || 0, code: p.code || ''});
-      (p.colors || []).forEach((c, i)=>{ if(c) out.push({p, ci: i, name: colorLabel(p.name, i), img: c.img || p.img, qty: Number(c.qty) || 0, code: c.code || '', cname: c.name || ''}); });
-    });
-    return out;
-  }
   function renderPicker(){
     const s = (document.getElementById('pp-search').value || '').trim().toLowerCase();
     document.getElementById('pp-chips').innerHTML = s ? '' : (CATS || []).map(c=> `<button class="${c === pickCat ? 'on' : ''}" onclick="packPickCat(this.dataset.c)" data-c="${esc(c)}">${esc(c)}</button>`).join('');
-    let list = allPieces();
-    if(s) list = list.filter(x=> (x.name + ' ' + (x.cname || '') + ' ' + x.code).toLowerCase().includes(s));
-    else list = list.filter(x=> x.p.cat === pickCat);
-    list.sort((a, b)=> (b.p.order || 0) - (a.p.order || 0));
-    const inPack = it=> edit ? edit.items.filter(e=> e.productId === it.p.id && (e.colorIndex ?? null) === it.ci).reduce((t, e)=> t + (parseInt(e.qty, 10) || 0), 0) : 0;
+    let list = products.filter(Boolean);
+    if(s) list = list.filter(p=> (p.name + ' ' + (p.code || '') + ' ' + (p.colors || []).map(c=> c ? (c.name || '') + ' ' + (c.code || '') : '').join(' ')).toLowerCase().includes(s));
+    else list = list.filter(p=> p.cat === pickCat);
+    list = list.slice().sort((a, b)=> (b.order || 0) - (a.order || 0));
     const grid = document.getElementById('pp-grid');
-    grid.innerHTML = list.length ? list.map(x=>{
-      const n = inPack(x);
-      return `<div class="pk-piece ${x.qty <= 0 ? 'out' : ''}" onclick="packPickPiece('${x.p.id}', ${x.ci === null ? 'null' : x.ci})">
-        <img src="${x.img || ph()}" loading="lazy">${n ? `<span class="b">${n}</span>` : ''}
-        <div class="t">${esc(x.name)}</div><div class="s">${x.qty} en stock</div></div>`;
-    }).join('') : '<div class="pk-empty" style="grid-column:1/-1">Aucun article</div>';
+    grid.innerHTML = list.length ? list.map(p=>{
+      const on = edit && edit.models.includes(p.id), st = modelStock(p);
+      return `<div class="pk-piece ${st <= 0 ? 'out' : ''}" onclick="packPickModel('${p.id}')" style="${on ? 'outline:3px solid #7b2ff7;outline-offset:-3px;' : ''}">
+        <img src="${modelCover(p) || ph()}" loading="lazy">${on ? '<span class="b" style="background:#7b2ff7">✓</span>' : ''}
+        <div class="t">${esc(p.name)}</div><div class="s">${st} en stock</div></div>`;
+    }).join('') : '<div class="pk-empty" style="grid-column:1/-1">Aucun modèle</div>';
   }
   window.packPickCat = c=>{ pickCat = c; renderPicker(); };
-  window.packPickPiece = (productId, ci)=>{
+  window.packPickModel = productId=>{
     if(!edit) return;
-    const p = products.find(x=> x.id === productId); if(!p) return;
-    const code = ci === null ? (p.code || '') : ((p.colors[ci] && p.colors[ci].code) || '');
-    const ex = edit.items.find(e=> e.productId === productId && (e.colorIndex ?? null) === ci);
-    if(ex) ex.qty = (parseInt(ex.qty, 10) || 1) + 1;
-    else edit.items.push({productId, code, colorIndex: ci, qty: 1});
-    toast('Ajouté : ' + (ci === null ? p.name : colorLabel(p.name, ci)));
+    const i = edit.models.indexOf(productId);
+    const p = products.find(x=> x.id === productId);
+    if(i >= 0){ edit.models.splice(i, 1); toast('Retiré : ' + (p ? p.name : '')); }
+    else { edit.models.push(productId); toast('Ajouté : ' + (p ? p.name : '')); }
     renderPicker(); renderEditor();
   };
 
@@ -447,9 +458,8 @@
   window.orderPacksOpen = false;
   window.packsOrderFolder = ()=>{
     if(!packs.length) return '';
-    const first = packs.find(pk=> pk.img) || null;
-    const r0 = !first && packs[0] && (packs[0].items || []).map(resolvePart).find(r=> r && r.img);
-    const thumb = (first && first.img) || (r0 && r0.img) || ph();
+    const withImg = packs.find(pk=> pk.img);
+    const thumb = (withImg && withImg.img) || modelCover(modelsOf(packs[0]).find(Boolean)) || ph();
     return `<div class="cat-folder" onclick="openOrderPacks()" style="outline:2px solid #b48fd0;">
       <img src="${thumb}">
       <div class="overlay"><div class="cname">📦 Packs</div><div class="ccount">${packs.length} pack${packs.length > 1 ? 's' : ''}</div></div>
@@ -466,11 +476,10 @@
     if(!wrap) return;
     if(!packs.length){ wrap.innerHTML = '<div class="empty"><h3>Aucun pack</h3></div>'; return; }
     wrap.innerHTML = '<div class="grid-wrap">' + packs.map(pk=>{
-      const inCart = cart[PK + pk.id] || 0;
-      const stockMax = packMax(pk, false);
-      const out = stockMax <= 0;
-      const pill = out ? '<div class="op-stock zero">Indisponible</div>' : `<div class="op-stock ${stockMax <= 2 ? 'low' : 'ok'}">${stockMax} dispo</div>`;
-      const cover = pk.img || ((pk.items || []).map(resolvePart).find(r=> r && r.img) || {}).img || ph();
+      const inCart = Object.keys(cart).filter(k=> k.startsWith(PK + pk.id + '::')).reduce((t, k)=> t + (cart[k] || 0), 0);
+      const max = packMax(pk), out = max <= 0;
+      const pill = out ? '<div class="op-stock zero">Indisponible</div>' : `<div class="op-stock ${max <= 2 ? 'low' : 'ok'}">${max} dispo</div>`;
+      const cover = pk.img || modelCover(modelsOf(pk).find(Boolean)) || ph();
       return `<div class="order-pick ${out ? 'out-pick' : ''}" onclick="addPackToCart('${pk.id}')">
         <img src="${cover}">
         ${inCart > 0 ? `<div class="op-badge">${inCart}</div>` : ''}
@@ -484,31 +493,79 @@
     }).join('') + '</div>';
   }
   window.renderOrderPacks = renderOrderPacks;
+
+  /* ---------- Choix des couleurs du pack (à la commande) ---------- */
+  let choose = null;   // {pk, sel: [ci par modèle]}
+  function ensureChooser(){
+    if(document.getElementById('packChooseModal')) return;
+    const d = document.createElement('div');
+    d.id = 'packChooseModal'; d.className = 'pk-overlay'; d.style.zIndex = 9020;
+    d.innerHTML = `<div class="pk-head"><button onclick="closePackChooser()">←</button><h3 id="pc-title">Pack</h3></div>
+      <div class="pk-body"><div style="font-size:13px;opacity:.8;margin-bottom:10px;">Choisissez la couleur de chaque modèle :</div><div id="pc-list"></div>
+      <div class="pc-foot"><div class="pr" id="pc-price"></div><button class="btn-primary" id="pc-add" type="button">Ajouter</button></div></div>`;
+    document.body.appendChild(d);
+    document.getElementById('pc-add').addEventListener('click', confirmChooser);
+  }
+  window.closePackChooser = ()=>{ const d = document.getElementById('packChooseModal'); if(d) d.classList.remove('show'); choose = null; };
+  const editMode = ()=> typeof pickerMode !== 'undefined' && pickerMode === 'editOrder';
+  // stock libre d'une pièce : en commande nouvelle on retire ce qui est déjà dans le panier
+  const freeNow = x=> editMode() ? x.stock : freeOf(x, null);
+  function renderChooser(){
+    if(!choose) return;
+    const models = modelsOf(choose.pk);
+    document.getElementById('pc-title').textContent = '📦 ' + choose.pk.name;
+    document.getElementById('pc-price').textContent = money(choose.pk.price) + ' DA';
+    document.getElementById('pc-list').innerHTML = models.map((p, k)=>{
+      const opts = piecesOf(p).filter(x=> freeNow(x) > 0);
+      const chosen = choose.sel[k] !== undefined;
+      return `<div class="pc-model"><h4>${esc(p.name)}${chosen ? '<span class="ok">✓ choisi</span>' : '<span class="need">à choisir</span>'}</h4>
+        <div class="pc-opts">${opts.length ? opts.map(x=> `<div class="pc-opt ${chosen && choose.sel[k] === x.ci ? 'on' : ''}" onclick="packChoose(${k}, ${x.ci === null ? 'null' : x.ci})">
+          <img src="${x.img || ph()}" loading="lazy"><div class="t">${esc(x.cname || (x.ci === null ? 'Vitrine' : '#' + (x.ci + 1)))}</div><div class="s">${freeNow(x)} en stock</div></div>`).join('')
+          : '<div style="font-size:13px;color:var(--danger,#a4483f);font-weight:700;">Rupture de stock</div>'}</div></div>`;
+    }).join('');
+    const ready = models.every((p, k)=> choose.sel[k] !== undefined);
+    const btn = document.getElementById('pc-add');
+    btn.disabled = !ready; btn.style.opacity = ready ? '' : '.5';
+  }
+  window.packChoose = (k, ci)=>{ if(!choose) return; choose.sel[k] = ci; renderChooser(); };
   window.addPackToCart = id=>{
     const pk = findPack(id); if(!pk) return;
-    if(typeof pickerMode !== 'undefined' && pickerMode === 'editOrder'){ addPackToEditing(pk); return; }
-    const key = PK + id;
-    const max = packMax(pk, true) - (cart[key] || 0);
-    if(max < 1){
-      const miss = missingLabel(pk);
-      toast(miss ? 'Pack indisponible — rupture : ' + miss : 'Stock disponible atteint pour ce pack', true);
-      return;
+    const models = modelsOf(pk);
+    if(models.some(p=> !p)){ toast('Ce pack contient un modèle supprimé — modifiez le pack', true); return; }
+    const sel = [];
+    for(let k = 0; k < models.length; k++){
+      const opts = piecesOf(models[k]).filter(x=> freeNow(x) > 0);
+      if(!opts.length){ toast('Pack indisponible — rupture : ' + models[k].name, true); return; }
+      if(opts.length === 1) sel[k] = opts[0].ci;   // une seule couleur : déjà choisie
     }
-    cart[key] = (cart[key] || 0) + 1;
-    renderCart();
-    renderOrderPacks();
-    toast('📦 ' + pk.name + ' ajouté à la commande');
+    ensureChooser();
+    choose = {pk, sel};
+    document.getElementById('packChooseModal').classList.add('show');
+    renderChooser();
   };
-  // ajouter un pack dans une commande déjà enregistrée (modification)
-  function addPackToEditing(pk){
-    const ex = window.packExpand(PK + pk.id, 1);
-    if(ex.error){ toast(ex.error, true); return; }
-    const low = ex.lines.find(l=> l.r.stock < l.qty);
-    if(low){ toast('Stock insuffisant : ' + low.r.name, true); return; }
-    ex.lines.forEach(l=>{
-      editingOrderItems.push({productId: l.r.p.id, ...(l.r.ci !== null ? {colorIndex: l.r.ci} : {}), code: l.r.code || '',
-        name: l.r.name, price: l.unit, cost: l.r.cost, qty: l.qty, img: l.r.img || '', pack: pk.name, packId: pk.id});
-    });
+  function confirmChooser(){
+    if(!choose) return;
+    const pk = choose.pk, models = modelsOf(pk);
+    if(!models.every((p, k)=> choose.sel[k] !== undefined)){ toast('Choisissez une couleur pour chaque modèle', true); return; }
+    const key = makePackKey(pk, models.map((p, k)=> choose.sel[k]));
+    if(editMode()){
+      const ex = window.packExpand(key, 1);
+      if(ex.error){ toast(ex.error, true); return; }
+      const low = ex.lines.find(l=> l.r.stock < 1);
+      if(low){ toast('Stock insuffisant : ' + low.r.name, true); return; }
+      ex.lines.forEach(l=>{
+        editingOrderItems.push({productId: l.r.p.id, ...(l.r.ci !== null ? {colorIndex: l.r.ci} : {}), code: l.r.code || '',
+          name: l.r.name, price: l.unit, cost: l.r.cost, qty: 1, img: l.r.img || '', pack: pk.name, packId: pk.id});
+      });
+    } else {
+      const {pieces} = chosenPieces(key);
+      const low = pieces && pieces.find(x=> freeOf(x, key) - (cart[key] || 0) < 1);
+      if(!pieces || low){ toast('Stock insuffisant : ' + (low ? low.name : pk.name), true); return; }
+      cart[key] = (cart[key] || 0) + 1;
+      renderCart();
+      renderOrderPacks();
+    }
+    closePackChooser();
     toast('📦 ' + pk.name + ' ajouté à la commande');
   }
 
