@@ -56,6 +56,7 @@
     [25,'Constantine','قسنطينة','Constantine 2 - Ali Mendjeli','قسنطينة 2 - علي منجلي','Zone industrielle, Nouvelle ville Ali Mendjeli','المنطقة الصناعية، المدينة الجديدة علي منجلي','0770.77.71.59','0770.60.14.05','0770.14.49.99 / 0770.07.29.10'],
     [25,'Constantine','قسنطينة','Constantine 3 - Belle vue','قسنطينة 3 - المنظر الجميل','Belle vue','المنظر الجميل','0770.77.71.59','0770.60.14.05','0770.79.60.44 / 0770.79.60.24 / 0770.79.60.22'],
     [26,'Médéa','المدية','Médéa','المدية','Beziwech, rue Takhabit - au-dessous du cabinet de gynécologie Dr Khelifi','بزيوش طريق تاخابيت - تحت عيادة طب النساء د. خليفي','0779.46.02.70','0779.46.02.70','0660.65.10.15'],
+    [26,'Médéa','المدية','Berrouaghia','البرواقية','Local n°02 au rez-de-chaussée, rue de l\'ALN, Berrouaghia - route de Larmoud, à côté de la kasma du FLN','محل رقم 02 بالطابق الأرضي، شارع جيش التحرير الوطني، بلدية البرواقية - طريق لارمود، بجانب قسمة جبهة التحرير الوطني','0563.57.40.76','0563.56.14.49','0563.58.90.05'],
     [27,'Mostaganem','مستغانم','Mostaganem','مستغانم','Cité Colonel Amirouche - en face du tribunal','حي العقيد عميروش - مقابل المحكمة الإدارية','0670.26.92.10','0676.73.07.94','0660.67.37.78'],
     [28,'M\'Sila','المسيلة','M\'Sila','المسيلة','Cité Cheikh Mokrani - à côté de la mosquée Aïcha Oum El Mouminine','طريق الشيخ المقراني - بجانب مسجد عائشة أم المؤمنين','0770.64.16.63','0770.82.41.31','0770.52.29.72 / 0770.37.80.33'],
     [28,'M\'Sila','المسيلة','Bou Saâda','بوسعادة','Cité Hadhaba, Route Mohamed Atik N° 52/11, Bou Saâda - à côté de la branche municipale','بوسعادة - بجانب الفرع البلدي','0770.29.78.55','0770.19.11.46','0770.29.78.57'],
@@ -124,7 +125,8 @@
           const o = list.find(x => Number(x.n) === 22 && norm(x.name) === norm('Sidi Bel Abbès'));
           if(o){ o.com = '0550.96.01.64'; o.rec = '0550.96.01.48'; o.desk = '0550.96.52.12'; ch = true; } }
         if(v < 14) ch = addFromDefault([[5, 'Barika']]) || ch;   // nouveau bureau : Barika (Batna, déc. 2026)
-        if(ch || v < 14) save().catch(()=>{});
+        if(v < 15) ch = addFromDefault([[26, 'Berrouaghia']]) || ch;   // nouveau bureau : Berrouaghia (Médéa, déc. 2026)
+        if(ch || v < 15) save().catch(()=>{});
       }
     }catch(e){}
     loaded = true;
@@ -175,7 +177,7 @@
     return changed;
   }
   async function save(){
-    await db.collection('meta').doc('zrBureaux').set({v: 14, list, updatedAt: new Date().toISOString(), by: (currentUser && (currentUser.name || currentUser.username)) || ''});
+    await db.collection('meta').doc('zrBureaux').set({v: 15, list, updatedAt: new Date().toISOString(), by: (currentUser && (currentUser.name || currentUser.username)) || ''});
   }
 
   function css(){
