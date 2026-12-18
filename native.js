@@ -63,7 +63,7 @@
           let b = (list.bundles || []).find(x => x.version === j.version && x.status === 'success');
           if(!b){
             window.appUpdState = {msg: '⏳ Téléchargement de la mise à jour (' + j.version + ')…'};
-            try{ b = await UPD.download({url: j.url, version: j.version}); }
+            try{ b = await UPD.download({url: j.url, version: j.version, checksum: j.checksum || ''}); }
             catch(e){ throw new Error('téléchargement : ' + (e && e.message || e)); }
           }
           await UPD.next({id: b.id});      // utilisée à la prochaine ouverture

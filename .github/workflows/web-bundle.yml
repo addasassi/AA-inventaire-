@@ -31,7 +31,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view web >/dev/null 2>&1 || gh release create web --title "Atelier Stock — mise à jour de l'app" --notes "Paquet lu automatiquement par l'application Android. Rien à télécharger à la main."
-          echo "{\"version\":\"$V\",\"url\":\"https://github.com/${GITHUB_REPOSITORY}/releases/download/web/www-$V.zip\",\"at\":\"$(date -u +%FT%TZ)\"}" > "$RUNNER_TEMP/web.json"
+          SUM="$(sha256sum "$RUNNER_TEMP/www.zip" | cut -d' ' -f1)"
+          echo "{\"version\":\"$V\",\"url\":\"https://github.com/${GITHUB_REPOSITORY}/releases/download/web/www-$V.zip\",\"checksum\":\"$SUM\",\"at\":\"$(date -u +%FT%TZ)\"}" > "$RUNNER_TEMP/web.json"
           cp "$RUNNER_TEMP/www.zip" "$RUNNER_TEMP/www-$V.zip"
           gh release upload web "$RUNNER_TEMP/www-$V.zip" --clobber
           gh release upload web "$RUNNER_TEMP/web.json" --clobber
