@@ -1425,6 +1425,8 @@ let FIREBASE_OK = false;
 try{
   firebase.initializeApp(firebaseConfig);
   db = firebase.firestore();
+  // réseaux mobiles lents / instables : Firestore bascule seul sur un mode de connexion plus robuste
+  try{ db.settings({experimentalAutoDetectLongPolling: true, merge: true}); }catch(e){}
   // copie locale des données (téléphone) : l'app s'affiche tout de suite, puis
   // Firebase ne télécharge que ce qui a changé depuis la dernière ouverture
   try{ db.enablePersistence({synchronizeTabs: true}).catch(()=>{}); }catch(e){}
@@ -1455,6 +1457,29 @@ function withTimeout(promise, ms){
   ]);
 }
 let lastStorageWarnAt = 0;
+/* Lecture rapide : on demande au serveur, mais si le réseau traîne on affiche tout de suite la copie
+   gardée sur le téléphone (dernière ouverture) ; quand le serveur répond enfin, onLate(snap) met à jour. */
+let slowNetToastAt = 0;
+async function getQuick(ref, ms, onLate){
+  const srv = ref.get();
+  let late = false;
+  try{
+    return await withTimeout(srv, ms || 5000);
+  }catch(e){
+    late = true;
+    if(onLate) srv.then(sn=>{ try{ onLate(sn); }catch(_){} if(typeof refreshAfterLateLoad === 'function') refreshAfterLateLoad(); }).catch(()=>{});
+    try{
+      const c = await ref.get({source: 'cache'});
+      if(Date.now() - slowNetToastAt > 60000){ slowNetToastAt = Date.now(); toast('📶 Réseau lent — affichage des données du téléphone, mise à jour en cours…'); }
+      return c;
+    }catch(_){ throw e; }
+  }
+}
+function refreshAfterLateLoad(){
+  try{ refreshCurrentInventoryView(); }catch(e){}
+  try{ if(typeof renderDashboard === 'function' && document.getElementById('view-accueil') && document.getElementById('view-accueil').classList.contains('active')) renderDashboard(); }catch(e){}
+  try{ if(typeof renderSidebarUser === 'function') renderSidebarUser(); }catch(e){}
+}
 function warnStorage(){
   // Avant : ce message ne s'affichait qu'UNE SEULE FOIS par session, donc après la première
   // coupure réseau, toutes les sauvegardes suivantes pouvaient échouer EN SILENCE — l'app
@@ -1568,7 +1593,7 @@ function compressImage(file, maxDim, quality){
 async function loadUsers(){
   if(!FIREBASE_OK){ warnStorage(); return; }
   try{
-    const snap = await withTimeout(db.collection('users').get(), 8000);
+    const snap = await getQuick(db.collection('users'), 6000, sn=>{ users = sn.docs.map(d=>d.data()); if(currentUser){ const f = users.find(x=>x.id===currentUser.id); if(f) Object.assign(currentUser, f); } });
     users = snap.docs.map(d=>d.data());
   }catch(e){ warnStorage(); }
 }
@@ -1669,7 +1694,7 @@ async function loadProducts(){
     return;
   }
   try{
-    const snap = await withTimeout(db.collection('products').get(), 8000);
+    const snap = await getQuick(db.collection('products'), 6000, sn=>{ products = sn.docs.map(d=>d.data()).sort((a,b)=>(a.order||0)-(b.order||0)); });
     products = snap.docs.map(d=>d.data()).sort((a,b)=>(a.order||0)-(b.order||0));
   }catch(e){ warnStorage(); }
   refreshCurrentInventoryView();
@@ -1955,6 +1980,7 @@ function enterApp(){
   const initial = (currentUser.name || '?').charAt(0).toUpperCase();
   document.getElementById('sidebar-avatar-initial').textContent = initial;
   document.getElementById('account-avatar-lg').textContent = initial;
+  try{ applyShopLogo(); }catch(e){}   // photo du profil tout de suite (copie du téléphone)
   document.querySelectorAll('.admin-only').forEach(el=>{
     el.style.display = currentUser.role === 'admin' ? '' : 'none';
   });
@@ -2628,7 +2654,7 @@ async function migrateCategoryNamesIfNeeded(){
 async function loadCategories(){
   if(!FIREBASE_OK){ warnStorage(); return; }
   try{
-    const doc = await withTimeout(db.collection('meta').doc('categories').get(), 8000);
+    const doc = await getQuick(db.collection('meta').doc('categories'), 5000, d=>{ if(d.exists && Array.isArray(d.data().list) && d.data().list.length) CATS = d.data().list; });
     if(doc.exists){
       const arr = doc.data().list;
       if(Array.isArray(arr) && arr.length) CATS = arr;
@@ -2646,7 +2672,7 @@ let adminContactPhone = '';
 async function loadShopSettings(){
   if(!FIREBASE_OK) return;
   try{
-    const doc = await withTimeout(db.collection('meta').doc('settings').get(), 8000);
+    const doc = await getQuick(db.collection('meta').doc('settings'), 5000, d=>{ if(d.exists && d.data().logoUrl){ shopLogoUrl = d.data().logoUrl; applyShopLogo(); } });
     if(doc.exists){
       const data = doc.data();
       if(data.logoUrl){ shopLogoUrl = data.logoUrl; applyShopLogo(); }
@@ -2759,6 +2785,8 @@ function applyShopLogo(){
   const avatarBtn = document.getElementById('btn-open-account');
   const accountAvatarLg = document.getElementById('account-avatar-lg');
   const preview = document.getElementById('logo-preview');
+  if(!shopLogoUrl){ try{ shopLogoUrl = localStorage.getItem('shopLogoCache') || ''; }catch(e){} }
+  else { try{ if(localStorage.getItem('shopLogoCache') !== shopLogoUrl) localStorage.setItem('shopLogoCache', shopLogoUrl); }catch(e){} }
   if(shopLogoUrl){
     if(avatarBtn){ avatarBtn.style.backgroundImage = `url(${shopLogoUrl})`; avatarBtn.style.backgroundSize='cover'; avatarBtn.style.backgroundPosition='center'; }
     if(avatarSpan) avatarSpan.style.display = 'none';
@@ -4596,7 +4624,7 @@ async function loadOrders(){
   if(!FIREBASE_OK){ warnStorage(); return; }
   if(ordersUnsub){ await waitSync(()=>ordersSynced, ordersSyncWaiters, 8000); return; }
   try{
-    const snap = await withTimeout(db.collection('orders').get(), 8000);
+    const snap = await getQuick(db.collection('orders'), 6000, sn=>{ orders = sn.docs.map(d=>d.data()); });
     orders = snap.docs.map(d=>d.data());
   }catch(e){ warnStorage(); }
 }
@@ -4627,7 +4655,7 @@ function sanitizePhone(phone){
 async function loadCustomers(){
   if(!FIREBASE_OK){ warnStorage(); return; }
   try{
-    const snap = await withTimeout(db.collection('customers').get(), 8000);
+    const snap = await getQuick(db.collection('customers'), 6000, sn=>{ customers = sn.docs.map(d=>d.data()); });
     customers = snap.docs.map(d=>d.data());
   }catch(e){ warnStorage(); }
 }
