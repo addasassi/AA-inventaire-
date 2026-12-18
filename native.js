@@ -22,6 +22,7 @@
   if(UPD){
     try{ UPD.notifyAppReady().catch(() => {}); }catch(e){}   // « cette version démarre bien » (sinon retour à l'ancienne)
     let busy = false, lastCheck = 0, ready = null;
+    window.appUpdState = {msg: 'Pas encore vérifié'};
     const banner = () => {
       if(document.getElementById('app-update') || !ready) return;
       const st = document.createElement('style');
@@ -44,17 +45,26 @@
         let j = null;
         if(H){ const r = await H.get({url: WEB_JSON + '?t=' + Date.now(), responseType: 'json'}); j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
         const cur = window.APP_WEB_VERSION || '';
+        if(!j || !j.version) throw new Error('liste des versions illisible');
+        if(j.version === cur) window.appUpdState = {msg: '✅ Application à jour', ok: true};
+        else if(ready && ready.version === j.version){ window.appUpdState = {msg: '🔄 Mise à jour prête', ok: true}; banner(); }
         if(j && j.version && j.url && j.version !== cur && (!ready || ready.version !== j.version)){
+          window.appUpdState = {msg: '⏳ Téléchargement de la mise à jour…'};
           const list = await UPD.list().catch(() => ({bundles: []}));
           let b = (list.bundles || []).find(x => x.version === j.version && x.status === 'success');
           if(!b) b = await UPD.download({url: j.url, version: j.version});
           await UPD.next({id: b.id});      // utilisée à la prochaine ouverture
           ready = b; banner();
+          window.appUpdState = {msg: '🔄 Mise à jour prête', ok: true};
         }
-      }catch(e){}
+      }catch(e){ window.appUpdState = {msg: '❌ ' + String(e && e.message || e).slice(0, 160)}; }
       busy = false;
     }
-    window.checkAppUpdate = () => checkUpdate(true);
+    window.checkAppUpdate = async () => {
+      await checkUpdate(true);
+      if(ready) UPD.set({id: ready.id}).catch(() => location.reload());   // appliquer tout de suite
+      return window.appUpdState;
+    };
     setTimeout(() => checkUpdate(true), 3000);
     document.addEventListener('visibilitychange', () => { if(!document.hidden) checkUpdate(false); });
   }

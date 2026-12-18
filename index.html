@@ -1157,6 +1157,21 @@
       <div id="notif-diag" style="display:none;margin-top:10px;font-size:13.5px;line-height:1.35;"></div>
     </div>
 
+    <div class="cat-title native-only-upd" style="margin-top:18px;display:none;">Application</div>
+    <div class="account-box native-only-upd" style="padding:14px;display:none;">
+      <div class="note" id="app-ver-line" style="margin:0 0 8px;"></div>
+      <button class="btn-secondary" type="button" style="width:100%;" onclick="appUpdNow(this)">🔄 Vérifier les mises à jour</button>
+      <div id="app-upd-msg" class="note" style="margin-top:8px;"></div>
+    </div>
+    <script>
+    (function(){
+      if(!window.isBundledApp) return;
+      document.querySelectorAll('.native-only-upd').forEach(e=> e.style.display = '');
+      document.getElementById('app-ver-line').textContent = 'Version : ' + (window.APP_WEB_VERSION || '?');
+      window.appUpdNow = async b => { b.disabled = true; const m = document.getElementById('app-upd-msg'); m.textContent = '⏳ Vérification…';
+        const st = await window.checkAppUpdate(); m.textContent = st.msg; b.disabled = false; };
+    })();
+    </script>
     <div class="cat-title" style="margin-top:18px;">Apparence</div>
     <div class="account-box" style="padding:14px;">
       <div class="account-row" style="cursor:default;">
