@@ -2,7 +2,7 @@
   "name": "atelier-stock-android",
   "private": true,
   "version": "1.0.0",
-  "description": "Application Android (Capacitor) d'Atelier Stock — construite par GitHub Actions (.github/workflows/apk.yml)",
+  "description": "Application Android (Capacitor) d'Atelier Stock \u2014 construite par GitHub Actions (.github/workflows/apk.yml)",
   "dependencies": {
     "@capacitor/android": "^7.0.0",
     "@capacitor/app": "^7.0.0",
@@ -12,6 +12,7 @@
     "@capacitor/local-notifications": "^7.0.0",
     "@capacitor/push-notifications": "^7.0.0",
     "@capacitor/share": "^7.0.0",
-    "@capacitor/splash-screen": "^7.0.0"
+    "@capacitor/splash-screen": "^7.0.0",
+    "@capgo/capacitor-updater": "^7.0.0"
   }
 }

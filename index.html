@@ -1152,7 +1152,9 @@
         <span>🔔 Nouvelles commandes de l'équipe</span>
         <label class="switch"><input type="checkbox" id="notif-toggle"><span class="switch-slider"></span></label>
       </div>
-      <div class="note" style="margin-top:8px;">Un signal sonore + une notification s'affichent quand un membre de l'équipe ajoute une commande, tant que l'application reste ouverte (même en arrière-plan).</div>
+      <div class="note" style="margin-top:8px;">Nouvelles commandes, ruptures et « Ne répond pas » : notification sur le téléphone, même quand l'application est fermée (application Android).</div>
+      <button class="btn-secondary" type="button" style="width:100%;margin-top:10px;" onclick="window.pushDiagnose && pushDiagnose()">🔍 Tester les notifications</button>
+      <div id="notif-diag" style="display:none;margin-top:10px;font-size:13.5px;line-height:1.35;"></div>
     </div>
 
     <div class="cat-title" style="margin-top:18px;">Apparence</div>

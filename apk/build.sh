@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 npm install --no-audit --no-fund
 rm -rf android
+# fichiers de l'app DANS l'APK (démarrage instantané) — version = numéro de construction
+node bundle.mjs www "apk-${GITHUB_RUN_NUMBER:-0}"
 npx cap add android
 node patch.mjs
 npx cap sync android

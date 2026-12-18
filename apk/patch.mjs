@@ -43,7 +43,7 @@ fs.writeFileSync(styles, st);
 // 3) autorisations + canal de notification par défaut + petite icône
 let m = fs.readFileSync(MANIFEST, 'utf8');
 const perms = ['android.permission.CAMERA', 'android.permission.POST_NOTIFICATIONS', 'android.permission.VIBRATE',
-  'android.permission.RECEIVE_BOOT_COMPLETED', 'android.permission.WAKE_LOCK'];
+  'android.permission.RECEIVE_BOOT_COMPLETED', 'android.permission.WAKE_LOCK', 'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'];
 for(const p of perms) if(!m.includes(`"${p}"`)) m = m.replace('</manifest>', `    <uses-permission android:name="${p}" />\n</manifest>`);
 if(!m.includes('android.hardware.camera')) m = m.replace('</manifest>', '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>');
 m = m.replace(/<application([^>]*)>/, (all, attrs) => `<application${attrs}>

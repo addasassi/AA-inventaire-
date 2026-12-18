@@ -573,10 +573,14 @@ async function fcmAccess(){
   if(!j.access_token) throw new Error('FCM auth : ' + (j.error_description || j.error || r.status));
   return (fcmTok = {token: j.access_token, project: sa.project_id || FS_PROJECT, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000});
 }
+let fcmLast = {at: '', ok: 0, fail: 0, error: ''};   // dernier envoi (pour /push/diag)
+async function fcmSaveDiag(){ try{ await fsSetDoc('meta/pushDiag', {at: fcmLast.at, ok: fcmLast.ok, fail: fcmLast.fail, error: fcmLast.error}); }catch(e){} }
 async function fcmSend(subs, items){
   if(!subs.length || !items.length) return;
-  const a = await fcmAccess().catch(() => null);
-  if(!a) return;
+  let authErr = '';
+  const a = await fcmAccess().catch(e => { authErr = String(e && e.message || e); return null; });
+  fcmLast = {at: new Date().toISOString(), ok: 0, fail: 0, error: FCM_SA ? authErr : 'FCM_SA manquant'};
+  if(!a){ await fcmSaveDiag(); return; }
   await Promise.all(subs.map(async s => {
     for(const x of items){
       try{
@@ -587,16 +591,19 @@ async function fcmSend(subs, items){
             data: {id: String(x.id || ''), kind: String(x.kind || '')},
             android: {priority: 'HIGH', ttl: '3600s', notification: {channel_id: 'atelier', tag: String(x.id || ''), sound: 'default',
               default_vibrate_timings: true, notification_priority: 'PRIORITY_MAX', visibility: 'PUBLIC', icon: 'ic_stat_notify', color: '#BC4FA0'}}}})});
+        if(r.ok) fcmLast.ok++;
         if(!r.ok){
           const t = await r.text();
+          fcmLast.fail++; fcmLast.error = ('FCM ' + r.status + ' : ' + t).slice(0, 300);
           if(r.status === 404 || /UNREGISTERED|not a valid FCM registration token/i.test(t)){   // app désinstallée
             await fetch(`${FS}/pushSubs/${s.id}?key=${FS_KEY}`, {method: 'DELETE'}).catch(() => {});
             break;
           }
         }
-      }catch(e){}
+      }catch(e){ fcmLast.fail++; fcmLast.error = String(e && e.message || e).slice(0, 300); }
     }
   }));
+  await fcmSaveDiag();
 }
 async function pushQueue(items){
   if(!items.length) return;
@@ -847,6 +854,16 @@ export default {
       // jamais ignoré : deux passages en même temps ne doublent pas (id fixe + le téléphone ne montre qu'une fois)
       pushNowAt = Date.now(); ctx.waitUntil(pushTick().catch(() => {}));
       return json({ok: true});
+    }
+    if(path === '/push/diag'){   // 🔍 pourquoi les notifications n'arrivent pas app fermée ?
+      const u = new URL(req.url), tok = u.searchParams.get('fcm') || '';
+      const out = {fcmKey: !!FCM_SA, auth: '', subs: 0, thisPhone: null, last: null, cron: null};
+      if(FCM_SA){ try{ await fcmAccess(); out.auth = 'ok'; }catch(e){ out.auth = String(e && e.message || e).slice(0, 200); } }
+      try{ const all = await pushSubs(); out.subs = all.filter(x => x.fcm).length;
+        if(tok){ out.thisPhone = all.some(x => x.fcm === tok); } }catch(e){}
+      try{ out.last = await fsGetDoc('meta/pushDiag'); }catch(e){}
+      try{ const st = await fsGetDoc('meta/pushState'); out.cron = st && st.at || null; }catch(e){}
+      return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
     if(path === '/push/key'){ const k = await getPushKeys(); return json({key: k.pub}); }
     if(path === '/push/recent'){

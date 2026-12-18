@@ -3,15 +3,16 @@
   "appName": "Atelier Stock",
   "webDir": "www",
   "server": {
-    "url": "https://addasassi.github.io/AA-inventaire-/",
+    "androidScheme": "https",
     "errorPath": "offline.html"
   },
   "android": {
-    "backgroundColor": "#f6efe9"
+    "backgroundColor": "#3a2632"
   },
   "plugins": {
     "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] },
-    "SplashScreen": { "launchShowDuration": 600, "backgroundColor": "#3a2632", "showSpinner": false },
-    "LocalNotifications": { "smallIcon": "ic_stat_notify", "iconColor": "#BC4FA0" }
+    "SplashScreen": { "launchShowDuration": 300, "launchAutoHide": true, "backgroundColor": "#3a2632", "showSpinner": false },
+    "LocalNotifications": { "smallIcon": "ic_stat_notify", "iconColor": "#BC4FA0" },
+    "CapacitorUpdater": { "autoUpdate": false, "appReadyTimeout": 20000, "resetWhenUpdate": true, "autoDeleteFailed": true, "autoDeletePrevious": true, "statsUrl": "" }
   }
 }

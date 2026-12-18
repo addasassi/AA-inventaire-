@@ -11,11 +11,81 @@
   const P = C.Plugins || {};
   const LN = P.LocalNotifications, PN = P.PushNotifications;
   document.documentElement.classList.add('native-app');
+
+  /* ---------- ⚡ mise à jour de l'app SANS réinstaller l'APK ----------
+     Les fichiers de l'app sont DANS l'APK (démarrage instantané, même sans Internet).
+     En arrière-plan on regarde s'il y a une version plus récente (page Releases « web ») :
+     on la télécharge, et elle s'applique à la prochaine ouverture (ou tout de suite avec « Mettre à jour »). */
+  const UPD = P.CapacitorUpdater;
+  const WEB_JSON = 'https://github.com/addasassi/AA-inventaire-/releases/download/web/web.json';
+  window.isBundledApp = !!UPD && location.hostname === 'localhost';
+  if(UPD){
+    try{ UPD.notifyAppReady().catch(() => {}); }catch(e){}   // « cette version démarre bien » (sinon retour à l'ancienne)
+    let busy = false, lastCheck = 0, ready = null;
+    const banner = () => {
+      if(document.getElementById('app-update') || !ready) return;
+      const st = document.createElement('style');
+      st.textContent = `#app-update{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:99999;display:flex;align-items:center;gap:10px;padding:12px 12px 12px 16px;border-radius:16px;background:#2b1a24;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.35);font-family:inherit;}
+        #app-update .au-t{flex:1;font-size:14px;font-weight:700;line-height:1.3;}#app-update .au-t small{display:block;font-weight:500;font-size:12px;opacity:.75;}
+        #app-update button{border:none;border-radius:12px;font-weight:800;font-size:14px;font-family:inherit;}
+        #app-update .au-go{background:#3ecf8e;color:#0f2a1c;padding:11px 16px;white-space:nowrap;}#app-update .au-x{background:transparent;color:#fff;opacity:.6;font-size:18px;padding:6px 8px;}`;
+      document.head.appendChild(st);
+      const bar = document.createElement('div'); bar.id = 'app-update';
+      bar.innerHTML = '<div class="au-t">🔄 Nouvelle mise à jour<small>Prête — appuyez pour l\'appliquer</small></div><button class="au-go">Mettre à jour</button><button class="au-x">✕</button>';
+      (document.body || document.documentElement).appendChild(bar);
+      bar.querySelector('.au-go').onclick = () => { bar.querySelector('.au-go').textContent = '⏳'; UPD.set({id: ready.id}).catch(() => location.reload()); };
+      bar.querySelector('.au-x').onclick = () => bar.remove();
+    };
+    async function checkUpdate(force){
+      if(busy || (!force && Date.now() - lastCheck < 5 * 60 * 1000)) return;
+      busy = true; lastCheck = Date.now();
+      try{
+        const H = P.CapacitorHttp;
+        let j = null;
+        if(H){ const r = await H.get({url: WEB_JSON + '?t=' + Date.now(), responseType: 'json'}); j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
+        const cur = window.APP_WEB_VERSION || '';
+        if(j && j.version && j.url && j.version !== cur && (!ready || ready.version !== j.version)){
+          const list = await UPD.list().catch(() => ({bundles: []}));
+          let b = (list.bundles || []).find(x => x.version === j.version && x.status === 'success');
+          if(!b) b = await UPD.download({url: j.url, version: j.version});
+          await UPD.next({id: b.id});      // utilisée à la prochaine ouverture
+          ready = b; banner();
+        }
+      }catch(e){}
+      busy = false;
+    }
+    window.checkAppUpdate = () => checkUpdate(true);
+    setTimeout(() => checkUpdate(true), 3000);
+    document.addEventListener('visibilitychange', () => { if(!document.hidden) checkUpdate(false); });
+  }
   try{ if(localStorage.getItem('notifPref') === null) localStorage.setItem('notifPref', 'on'); }catch(e){}
 
   // canal « Atelier Stock » : son + vibration + bandeau en haut de l'écran
   const CH = {id: 'atelier', name: 'Atelier Stock', description: 'Commandes, ruptures, Ne répond pas', importance: 5, visibility: 1, vibration: true, lights: true, lightColor: '#BC4FA0'};
   try{ (PN || LN).createChannel(CH).catch(() => {}); }catch(e){}
+
+  /* ---------- nouvelle version de l'APK (code Android) : proposer de l'installer ---------- */
+  setTimeout(async () => {
+    try{
+      if(!P.App || !P.CapacitorHttp) return;
+      const info = await P.App.getInfo();
+      const r = await P.CapacitorHttp.get({url: 'https://github.com/addasassi/AA-inventaire-/releases/download/apk/v.json?t=' + Date.now(), responseType: 'json'});
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      const mine = Number(info.build) || 0;
+      if(!j || !(Number(j.build) > mine)) return;
+      const k = 'apkAsk' + j.build;
+      if(Date.now() - Number(localStorage.getItem(k) || 0) < 12 * 3600 * 1000) return;
+      localStorage.setItem(k, String(Date.now()));
+      const bar = document.createElement('div');
+      bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:99998;display:flex;align-items:center;gap:10px;padding:12px 12px 12px 16px;border-radius:16px;background:linear-gradient(135deg,#7b2ff7,#f107a3);color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.35);font-family:inherit;';
+      bar.innerHTML = '<div style="flex:1;font-size:14px;font-weight:800;line-height:1.3">📲 Nouvelle version de l\'application<small style="display:block;font-weight:600;font-size:12px;opacity:.9">Version ' + (j.version || '') + ' — plus rapide, notifications améliorées</small></div>'
+        + '<button style="border:0;border-radius:12px;background:#fff;color:#7b2ff7;font-weight:800;font-size:14px;padding:11px 14px;font-family:inherit">Installer</button><button style="border:0;background:transparent;color:#fff;font-size:18px;opacity:.7">✕</button>';
+      document.body.appendChild(bar);
+      const [go, x] = bar.querySelectorAll('button');
+      go.onclick = () => { window.open('https://github.com/addasassi/AA-inventaire-/releases/download/apk/AtelierStock.apk', '_system'); bar.remove(); };
+      x.onclick = () => bar.remove();
+    }catch(e){}
+  }, 6000);
 
   /* ---------- notifications locales (remplacent new Notification / reg.showNotification) ---------- */
   const idOf = s => { let h = 2166136261; s = String(s); for(let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 1) || 1; };

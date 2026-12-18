@@ -1,0 +1,39 @@
+name: Mise à jour de l'app Android (sans réinstaller)
+# À chaque modification de l'app sur main : on prépare le paquet des fichiers (www.zip)
+# et on le publie sur la page Releases « web ». L'APK le télécharge en arrière-plan
+# et l'utilise à la prochaine ouverture → l'app démarre depuis le téléphone (instantané).
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['zr-worker/**', 'facebook-sync/**', 'tools/**', 'shop/**', '.github/workflows/apk.yml', '.github/workflows/backup.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: web-bundle
+  cancel-in-progress: true
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - name: Paquet de l'app
+        run: |
+          V="$(date -u +%Y%m%d%H%M)-${GITHUB_SHA::7}"
+          echo "V=$V" >> "$GITHUB_ENV"
+          node apk/bundle.mjs "$RUNNER_TEMP/www" "$V"
+          (cd "$RUNNER_TEMP/www" && zip -qr9 "$RUNNER_TEMP/www.zip" .)
+          ls -la "$RUNNER_TEMP/www.zip"
+      - name: Publication (page Releases « web »)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view web >/dev/null 2>&1 || gh release create web --title "Atelier Stock — mise à jour de l'app" --notes "Paquet lu automatiquement par l'application Android. Rien à télécharger à la main."
+          echo "{\"version\":\"$V\",\"url\":\"https://github.com/${GITHUB_REPOSITORY}/releases/download/web/www-$V.zip\",\"at\":\"$(date -u +%FT%TZ)\"}" > "$RUNNER_TEMP/web.json"
+          cp "$RUNNER_TEMP/www.zip" "$RUNNER_TEMP/www-$V.zip"
+          gh release upload web "$RUNNER_TEMP/www-$V.zip" --clobber
+          gh release upload web "$RUNNER_TEMP/web.json" --clobber
+          # on garde seulement les 3 derniers paquets
+          gh release view web --json assets -q '.assets[].name' | grep '^www-.*\.zip$' | sort -r | tail -n +4 | while read -r a; do gh release delete-asset web "$a" -y; done

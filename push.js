@@ -86,6 +86,52 @@
     }catch(e){}
   };
 
+  /* 🔍 Diagnostic : pourquoi les notifications n'arrivent pas quand l'app est fermée ? */
+  window.pushDiagnose = async () => {
+    const box = document.getElementById('notif-diag'); if(!box) return;
+    const P = (window.Capacitor && window.Capacitor.Plugins) || {};
+    const line = (ok, txt, fix) => `<div style="display:flex;gap:8px;align-items:flex-start;margin:6px 0;"><span>${ok === null ? '⏳' : ok ? '✅' : '❌'}</span><span style="flex:1">${txt}${fix ? `<br><small style="opacity:.8">${fix}</small>` : ''}</span></div>`;
+    box.style.display = 'block';
+    box.innerHTML = line(null, 'Vérification en cours…');
+    const rows = [];
+    if(!window.isNativeApp){ box.innerHTML = line(false, 'Ce test est pour l\'application Android (APK).', 'Dans le navigateur, les notifications marchent seulement si le navigateur reste ouvert.'); return; }
+    // 1) autorisation Android
+    let perm = 'prompt';
+    try{ const PN = P.PushNotifications; let p = await PN.checkPermissions(); if(p.receive !== 'granted') p = await PN.requestPermissions(); perm = p.receive; }catch(e){}
+    rows.push(line(perm === 'granted', 'Autorisation des notifications', perm === 'granted' ? '' : 'Paramètres du téléphone → Applications → Atelier Stock → Notifications → Autoriser.'));
+    // 2) batterie
+    let pw = null;
+    try{ if(P.Power) pw = await P.Power.status(); }catch(e){}
+    if(pw) rows.push(line(pw.ignoring, 'App autorisée à fonctionner en arrière-plan (batterie)', pw.ignoring ? '' : '<a href="#" onclick="Capacitor.Plugins.Power.request();return false;" style="font-weight:800">👉 Appuyez ici et choisissez « Autoriser »</a>'
+      + (/xiaomi|redmi|poco|oppo|realme|vivo|huawei|honor|infinix|tecno|itel/.test(pw.brand || '') ? '<br>Sur ce téléphone, activez aussi « Démarrage automatique » : <a href="#" onclick="Capacitor.Plugins.Power.openSettings();return false;" style="font-weight:800">ouvrir les paramètres de l\'app</a>' : '')));
+    else rows.push(line(false, 'Réglage batterie non disponible', 'Installez la dernière version de l\'APK (page Releases « apk »).'));
+    // 3) relais + Firebase
+    if(perm === 'granted') await nativeSubscribe(true);   // ré-enregistre ce téléphone + envoie une notification de test
+    await new Promise(ok => setTimeout(ok, 2500));
+    let d = null;
+    try{ d = await (await fetch(API + '/push/diag?fcm=' + encodeURIComponent(get('pushFcm') || ''), {cache: 'no-store'})).json(); }catch(e){}
+    if(!d) rows.push(line(false, 'Relais des notifications injoignable', 'Vérifiez Internet, puis réessayez.'));
+    else{
+      rows.push(line(d.fcmKey, 'Clé Firebase dans le relais (Cloudflare)', d.fcmKey ? '' : 'Il manque le secret <b>FCM_SA</b> dans Cloudflare → atelier-zr → Settings → Variables and Secrets. Sans lui, rien ne peut arriver app fermée.'));
+      if(d.fcmKey) rows.push(line(d.auth === 'ok', 'Connexion à Firebase', d.auth === 'ok' ? '' : 'Erreur : ' + d.auth));
+      rows.push(line(!!d.thisPhone, 'Ce téléphone est enregistré', d.thisPhone ? (d.subs + ' téléphone(s) enregistré(s) au total') : 'Fermez et rouvrez l\'app, puis refaites le test.'));
+      const cronAge = d.cron ? Math.round((Date.now() - Date.parse(d.cron)) / 60000) : null;
+      rows.push(line(cronAge !== null && cronAge <= 3, 'Le relais vérifie chaque minute', cronAge === null ? 'Aucun passage enregistré.' : 'Dernier passage il y a ' + cronAge + ' min.'));
+      if(d.last && d.last.at) rows.push(line(!d.last.error && d.last.ok > 0, 'Dernier envoi', d.last.ok + ' envoyée(s), ' + d.last.fail + ' échec(s)' + (d.last.error ? '<br>' + String(d.last.error).replace(/</g, '&lt;') : '')));
+    }
+    rows.push('<div style="margin-top:8px;font-size:12.5px;opacity:.85;">Si tout est ✅, une notification « ✅ Notifications activées » vient d\'arriver. Fermez l\'app : les prochaines arriveront quand même.</div>');
+    box.innerHTML = rows.join('');
+  };
+  // une fois : demander l'autorisation batterie (sinon Android retarde les notifications app fermée)
+  if(window.isNativeApp) setTimeout(async () => {
+    try{
+      const Pw = window.Capacitor.Plugins.Power;
+      if(!Pw || get('powerAsked')) return;
+      const s = await Pw.status();
+      if(!s.ignoring){ set('powerAsked', '1'); Pw.request(); }
+    }catch(e){}
+  }, 8000);
+
   // au démarrage, après la connexion, et quand on active les notifications
   setTimeout(() => subscribe(false), 4000);
   document.addEventListener('visibilitychange', () => { if(!document.hidden) subscribe(false); });
