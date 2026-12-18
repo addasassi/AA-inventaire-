@@ -295,18 +295,18 @@
       if(!document.getElementById('rt-hero-css')){
         const st = document.createElement('style'); st.id = 'rt-hero-css';
         st.textContent = `
-        .rt-hero{position:relative;display:flex;align-items:center;gap:14px;border-radius:22px;padding:16px;margin:0 0 16px;color:#fff;cursor:pointer;overflow:hidden;
+        .rt-hero{position:relative;display:flex;align-items:center;gap:10px;border-radius:16px;padding:9px 10px 9px 12px;margin:0 0 12px;color:#fff;cursor:pointer;overflow:hidden;
           background:linear-gradient(135deg,#f7971e 0%,#ffb347 100%);box-shadow:0 10px 24px -10px rgba(247,151,30,.7);transition:transform .15s ease;}
         .rt-hero.late{background:linear-gradient(135deg,#ff416c 0%,#ff7a45 100%);box-shadow:0 10px 24px -10px rgba(255,65,108,.7);}
         .rt-hero:active{transform:scale(.97);}
-        .rt-hero::after{content:"";position:absolute;right:-30px;top:-30px;width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,.14);}
-        .rt-hero::before{content:"";position:absolute;right:60px;bottom:-40px;width:80px;height:80px;border-radius:50%;background:rgba(255,255,255,.10);}
-        .rt-hero .rt-ic{width:52px;height:52px;flex-shrink:0;border-radius:16px;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-size:26px;}
+        .rt-hero::after{content:"";position:absolute;right:-30px;top:-30px;width:70px;height:70px;border-radius:50%;background:rgba(255,255,255,.14);}
+        .rt-hero::before{content:"";position:absolute;right:70px;bottom:-30px;width:50px;height:50px;border-radius:50%;background:rgba(255,255,255,.10);}
+        .rt-hero .rt-ic{width:34px;height:34px;flex-shrink:0;border-radius:11px;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-size:18px;}
         .rt-hero .rt-tx{flex:1;min-width:0;z-index:1;}
-        .rt-hero .rt-n{font-size:28px;font-weight:900;line-height:1;}
-        .rt-hero .rt-l{font-size:13.5px;font-weight:700;opacity:.95;margin-top:3px;}
-        .rt-hero .rt-w{display:inline-block;margin-top:7px;background:rgba(255,255,255,.95);color:#c2185b;font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:999px;}
-        .rt-hero .rt-go{z-index:1;background:#fff;color:#e8711a;font-weight:800;font-size:13px;padding:8px 13px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15);}
+        .rt-hero .rt-n{display:inline;font-size:19px;font-weight:900;line-height:1;margin-right:5px;}
+        .rt-hero .rt-l{display:inline;font-size:13px;font-weight:700;opacity:.95;}
+        .rt-hero .rt-w{display:inline-block;margin-top:3px;background:rgba(255,255,255,.95);color:#c2185b;font-size:10.5px;font-weight:800;padding:3px 9px;border-radius:999px;}
+        .rt-hero .rt-go{z-index:1;background:#fff;color:#e8711a;font-weight:800;font-size:12px;padding:5px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15);}
         .rt-hero.late .rt-go{color:#e0284f;}`;
         document.head.appendChild(st);
       }
@@ -316,7 +316,7 @@
     }
     const bad = old.length > 0;
     el.classList.toggle('late', bad);
-    el.innerHTML = `<span class="rt-ic">↩️</span><span class="rt-tx"><div class="rt-n">${pend.length}</div><div class="rt-l">retour${pend.length > 1 ? 's' : ''} à récupérer chez ZR</div>${bad ? `<span class="rt-w">⏰ ${old.length} depuis plus de 7 jours</span>` : ''}</span><span class="rt-go">Voir ›</span>`;
+    el.innerHTML = `<span class="rt-ic">↩️</span><span class="rt-tx"><span class="rt-n">${pend.length}</span><span class="rt-l">retour${pend.length > 1 ? 's' : ''} à récupérer chez ZR</span>${bad ? '<br>' : ''}${bad ? `<span class="rt-w">⏰ ${old.length} depuis plus de 7 jours</span>` : ''}</span><span class="rt-go">Voir ›</span>`;
   }
   if(typeof window.renderDashboard === 'function'){
     const orig = window.renderDashboard;
