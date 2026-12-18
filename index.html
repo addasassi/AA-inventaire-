@@ -2800,8 +2800,25 @@ function applyShopLogo(){
   const avatarBtn = document.getElementById('btn-open-account');
   const accountAvatarLg = document.getElementById('account-avatar-lg');
   const preview = document.getElementById('logo-preview');
-  if(!shopLogoUrl){ try{ shopLogoUrl = localStorage.getItem('shopLogoCache') || ''; }catch(e){} }
-  else { try{ if(localStorage.getItem('shopLogoCache') !== shopLogoUrl) localStorage.setItem('shopLogoCache', shopLogoUrl); }catch(e){} }
+  // copie MINIATURE du logo sur le téléphone : affichée tout de suite à l'ouverture, sans attendre Internet
+  if(!shopLogoUrl){ try{ shopLogoUrl = localStorage.getItem('shopLogoThumb') || ''; }catch(e){} }
+  else if(!shopLogoUrl.startsWith('data:image/jpeg;base64,/9j/') || shopLogoUrl.length > 60000){
+    try{
+      const key = String(shopLogoUrl.length) + ':' + shopLogoUrl.slice(-40);
+      if(localStorage.getItem('shopLogoKey') !== key){
+        const im = new Image();
+        im.onload = ()=>{ try{
+          const c = document.createElement('canvas'); c.width = c.height = 192;
+          const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 192, 192);
+          const r = Math.max(192 / im.width, 192 / im.height), w = im.width * r, h = im.height * r;
+          x.drawImage(im, (192 - w) / 2, (192 - h) / 2, w, h);
+          localStorage.setItem('shopLogoThumb', c.toDataURL('image/jpeg', .85));
+          localStorage.setItem('shopLogoKey', key);
+        }catch(e){} };
+        im.src = shopLogoUrl;
+      }
+    }catch(e){}
+  } else { try{ localStorage.setItem('shopLogoThumb', shopLogoUrl); }catch(e){} }
   if(shopLogoUrl){
     if(avatarBtn){ avatarBtn.style.backgroundImage = `url(${shopLogoUrl})`; avatarBtn.style.backgroundSize='cover'; avatarBtn.style.backgroundPosition='center'; }
     if(avatarSpan) avatarSpan.style.display = 'none';
