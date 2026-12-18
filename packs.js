@@ -244,6 +244,7 @@
   }
 
   /* ---------- Inventaire : raccourci + page Packs ---------- */
+  window.packsCount = ()=> packs.length;
   window.packsStockBar = ()=> `<div class="out-shortcut has packs-shortcut" onclick="openPacksPage()" style="border-color:#b48fd0;">
       <span class="os-ico">📦</span><span class="os-txt">Packs</span><span class="os-count" style="background:#7b4fa0;">${packs.length}</span>
     </div>`;

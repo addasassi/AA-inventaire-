@@ -609,6 +609,22 @@
 #ruptureBanner .rb-txt{display:flex;flex-direction:column;gap:2px;font-size:14px;}
 #ruptureBanner .rb-txt b{font-size:15px;}
 
+.qa-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 16px;}
+.qa-tile{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;border:0;border-radius:20px;padding:14px 14px 13px;min-height:112px;color:#fff;text-align:left;cursor:pointer;overflow:hidden;font-family:inherit;box-shadow:0 8px 20px -8px rgba(0,0,0,.35);transition:transform .15s ease, box-shadow .15s ease;}
+.qa-tile:active{transform:scale(.96);box-shadow:0 4px 10px -6px rgba(0,0,0,.4);}
+.qa-tile::after{content:"";position:absolute;right:-26px;bottom:-26px;width:92px;height:92px;border-radius:50%;background:rgba(255,255,255,.14);}
+.qa-tile::before{content:"";position:absolute;right:22px;top:-30px;width:60px;height:60px;border-radius:50%;background:rgba(255,255,255,.10);}
+.qa-ico{width:42px;height:42px;border-radius:14px;background:rgba(255,255,255,.24);display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:8px;backdrop-filter:blur(4px);}
+.qa-title{font-size:17px;font-weight:800;letter-spacing:.2px;line-height:1.1;}
+.qa-sub{font-size:12px;font-weight:600;opacity:.92;line-height:1.25;}
+.qa-badge{position:absolute;top:12px;right:12px;background:#fff;color:#222;font-weight:800;font-size:13px;min-width:28px;height:28px;padding:0 8px;border-radius:999px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.18);z-index:1;}
+.qa-out{background:linear-gradient(135deg,#ff416c 0%,#ff8a3d 100%);}
+.qa-out .qa-badge{color:#e0284f;}
+.qa-packs{background:linear-gradient(135deg,#7b2ff7 0%,#f107a3 100%);}
+.qa-packs .qa-badge{color:#7b2ff7;}
+.qa-photos{background:linear-gradient(135deg,#00b09b 0%,#58d68d 100%);}
+.qa-collage{background:linear-gradient(135deg,#2b5876 0%,#4e9af1 100%);}
+.qa-tile:disabled{opacity:.75;}
 .out-shortcut{display:flex;align-items:center;gap:10px;background:#fffdfb;border:1.5px solid #e3c9c2;border-radius:14px;padding:13px 16px;margin:0 0 14px;cursor:pointer;font-weight:600;color:#6b4152;}
 .out-shortcut.has{border-color:#b3261e;background:#fdeceb;color:#b3261e;}
 .out-shortcut .os-txt{flex:1;}
@@ -2874,14 +2890,19 @@ function renderCatFolders(){
   const wrap = document.getElementById('catFolders');
   const isAdmin = currentUser && currentUser.role === 'admin';
   const outTotal = countOutItems();
-  const outBar = `<div class="out-shortcut ${outTotal>0?'has':''}" onclick="openStockFilter('out')">
-      <span class="os-ico">⚠️</span>
-      <span class="os-txt">Rupture de stock</span>
-      <span class="os-count">${outTotal}</span>
-    </div>`;
-  const dlAll = `<button class="btn-primary" style="width:100%;margin:0 0 12px;" onclick="prepareAvailablePhotos(null, this)">⬇️ Toutes les photos disponibles avec prix</button>`;
-  const packsBar = window.packsStockBar ? window.packsStockBar() : '';
-  wrap.innerHTML = outBar + packsBar + dlAll + '<div class="folder-grid">' + CATS.map(cat=>{
+  // raccourcis en tuiles colorées (2 × 2)
+  const nPacks = window.packsCount ? window.packsCount() : 0;
+  const tile = (cls, ico, title, sub, onclick, badge, id)=> `<button class="qa-tile ${cls}"${id ? ` id="${id}"` : ''} onclick="${onclick}">
+      <span class="qa-ico">${ico}</span>${badge != null ? `<span class="qa-badge">${badge}</span>` : ''}
+      <span class="qa-title">${title}</span><span class="qa-sub">${sub}</span>
+    </button>`;
+  const quick = '<div class="qa-grid">'
+    + tile('qa-out', '⚠️', 'Rupture', outTotal > 0 ? outTotal + ' pièce' + (outTotal > 1 ? 's' : '') + ' épuisée' + (outTotal > 1 ? 's' : '') : 'Tout est en stock', "openStockFilter('out')", outTotal)
+    + tile('qa-packs', '📦', 'Packs', nPacks ? nPacks + ' pack' + (nPacks > 1 ? 's' : '') : 'Créer un pack', 'openPacksPage()', nPacks)
+    + tile('qa-photos', '📸', 'Photos', 'Dispo avec prix', "prepareAvailablePhotos(null, this.querySelector('.qa-sub'))")
+    + tile('qa-collage', '🧩', 'Collages', 'Toutes les catégories', "window.prepareCollages && prepareCollages(CATS.slice(), this.querySelector('.qa-sub'))", null, 'btn-collage-all')
+    + '</div>';
+  wrap.innerHTML = quick + '<div class="folder-grid">' + CATS.map(cat=>{
     const items = products.filter(p=>p.cat===cat);
     const thumb = catThumb(cat) || catEmojiBg();
     return `<div class="cat-folder ${items.length===0?'empty-cat':''}" onclick="openCategory('${cat}')">
