@@ -295,7 +295,7 @@
       if(!document.getElementById('rt-hero-css')){
         const st = document.createElement('style'); st.id = 'rt-hero-css';
         st.textContent = `
-        .rt-hero{position:relative;display:flex;align-items:center;gap:14px;border-radius:22px;padding:16px;margin:54px 0 16px;color:#fff;cursor:pointer;overflow:hidden;
+        .rt-hero{position:relative;display:flex;align-items:center;gap:14px;border-radius:22px;padding:16px;margin:0 0 16px;color:#fff;cursor:pointer;overflow:hidden;
           background:linear-gradient(135deg,#f7971e 0%,#ffb347 100%);box-shadow:0 10px 24px -10px rgba(247,151,30,.7);transition:transform .15s ease;}
         .rt-hero.late{background:linear-gradient(135deg,#ff416c 0%,#ff7a45 100%);box-shadow:0 10px 24px -10px rgba(255,65,108,.7);}
         .rt-hero:active{transform:scale(.97);}
