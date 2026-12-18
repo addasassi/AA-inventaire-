@@ -1603,7 +1603,7 @@ async function publishStockLight(){
     items[p.id] = {n: p.name||'', cat: p.cat||'', o: p.order||0, pieces};
     if(p.bundle && p.bundle.n >= 2 && p.bundle.price > 0) items[p.id].b = {n: p.bundle.n, p: p.bundle.price};
   });
-  const json = JSON.stringify({items, cats: CATS});
+  const json = JSON.stringify({items, cats: CATS, packs: window.packsLight ? window.packsLight() : []});
   if(json === stockLightLast) return;
   try{
     await withTimeout(db.collection('meta').doc('stockLight').set({data: json, updated: Date.now()}), 15000);
@@ -2880,7 +2880,8 @@ function renderCatFolders(){
       <span class="os-count">${outTotal}</span>
     </div>`;
   const dlAll = `<button class="btn-primary" style="width:100%;margin:0 0 12px;" onclick="prepareAvailablePhotos(null, this)">⬇️ Toutes les photos disponibles avec prix</button>`;
-  wrap.innerHTML = outBar + dlAll + '<div class="folder-grid">' + CATS.map(cat=>{
+  const packsBar = window.packsStockBar ? window.packsStockBar() : '';
+  wrap.innerHTML = outBar + packsBar + dlAll + '<div class="folder-grid">' + CATS.map(cat=>{
     const items = products.filter(p=>p.cat===cat);
     const thumb = catThumb(cat) || catEmojiBg();
     return `<div class="cat-folder ${items.length===0?'empty-cat':''}" onclick="openCategory('${cat}')">
@@ -4935,7 +4936,7 @@ function showOrderDetail(id){
     return `<div class="od-item-row">
       <img src="${it.img || placeholderImg()}" class="od-item-img" onclick="openImgViewer(this.src, '${escapeHtml(String(it.productId || ''))}', ${it.colorIndex == null ? 'null' : Number(it.colorIndex)}, this.closest('.od-item-row').querySelector('.oi-name').textContent)">
       <div class="od-item-info">
-        <div class="oi-name">${it.qty} × ${escapeHtml(it.name)}</div>
+        <div class="oi-name">${it.qty} × ${escapeHtml(it.name)}</div>${it.pack ? `<span class="pk-tag">📦 ${escapeHtml(it.pack)}</span>` : ''}
         <div class="oi-unit">${Number(it.price).toFixed(2)} DA / unité</div>
       </div>
       <span class="oi-sub">${sub.toFixed(2)} DA</span>
@@ -5071,7 +5072,7 @@ function openEditOrderModal(id){
 let eoItemsSum = 0;
 function eoSum(){
   const raw = editingOrderItems.reduce((t,it)=> t + (Number(it.price)||0) * (Number(it.qty)||0), 0);
-  return raw - bundleDiscount(editingOrderItems).total;
+  return raw - bundleDiscount(editingOrderItems.filter(it=> !it.packId)).total;
 }
 function syncEoTotal(){
   const now = eoSum(), diff = now - eoItemsSum;
@@ -5093,7 +5094,7 @@ function renderEoItems(){
     return `<div class="cart-row">
       <img class="cr-img" src="${it.img || placeholderImg()}">
       <div class="cr-info">
-        <div class="cr-name">${escapeHtml(it.name)}</div>
+        <div class="cr-name">${escapeHtml(it.name)}${it.pack ? ` <span class="pk-tag">📦 ${escapeHtml(it.pack)}</span>` : ''}</div>
         <div class="cr-sub">${Number(it.price).toFixed(2)} DA × ${it.qty} = ${sub.toFixed(2)} DA</div>
       </div>
       <div class="cr-qty">
@@ -5345,7 +5346,7 @@ document.getElementById('btn-back-order-cats').addEventListener('click', ()=>{
 
 function renderOrderCatFolders(){
   const wrap = document.getElementById('orderCatFolders');
-  wrap.innerHTML = '<div class="folder-grid">' + CATS.map(cat=>{
+  wrap.innerHTML = '<div class="folder-grid">' + (window.packsOrderFolder ? window.packsOrderFolder() : '') + CATS.map(cat=>{
     const items = products.filter(p=>p.cat===cat);
     const thumb = catThumb(cat) || catEmojiBg();
     return `<div class="cat-folder ${items.length===0?'empty-cat':''}" onclick="openOrderCategory('${cat}')">
@@ -5358,11 +5359,13 @@ function renderOrderCatFolders(){
   }).join('') + '</div>';
 }
 function openOrderCategory(cat){
+  window.orderPacksOpen = false;
   document.getElementById('orderCatFolders').style.display = 'none';
   document.getElementById('orderCatProducts').style.display = 'block';
   renderOrderProducts(cat);
 }
 function renderOrderProducts(cat){
+  if(window.orderPacksOpen && window.renderOrderPacks){ window.renderOrderPacks(); return; }
   const wrap = document.getElementById('orderProductsGrid');
   const items = products.filter(p=>p.cat===cat).reverse();   // les derniers ajoutés en premier
   if(items.length===0){
@@ -5404,6 +5407,7 @@ function parseCartKey(key){
   return {productId: key.slice(0, idx), colorIndex: parseInt(key.slice(idx + marker.length), 10)};
 }
 function cartLineInfo(key){
+  if(window.isPackKey && window.isPackKey(key)) return window.packCartInfo(key);
   const {productId, colorIndex} = parseCartKey(key);
   const p = products.find(x=>x.id===productId);
   if(!p) return null;
@@ -5431,7 +5435,7 @@ function addToCart(productId){
   if(!p) return;
   if(pickerMode === 'editOrder'){ addItemToEditingOrder(productId, null); return; }
   const current = cart[productId] || 0;
-  const stock = getAvailableStock(productId, null);
+  const stock = getAvailableStock(productId, null) - (window.packHeld ? window.packHeld(productId, null) : 0);
   if(stock <= 0){ toast(p.name+' — rupture de stock', true); return; }
   if(current >= stock){ toast('Stock disponible atteint ('+stock+')', true); return; }
   cart[productId] = current + 1;
@@ -5446,7 +5450,7 @@ function addColorToCart(productId, colorIndex){
   if(pickerMode === 'editOrder'){ addItemToEditingOrder(productId, colorIndex); return; }
   const key = makeCartKey(productId, colorIndex);
   const current = cart[key] || 0;
-  const stock = getAvailableStock(productId, colorIndex);
+  const stock = getAvailableStock(productId, colorIndex) - (window.packHeld ? window.packHeld(productId, colorIndex) : 0);
   if(stock <= 0){ toast(colorLabel(p.name, colorIndex)+' — rupture de stock', true); return; }
   if(current >= stock){ toast('Stock disponible atteint ('+stock+')', true); return; }
   cart[key] = current + 1;
@@ -5457,7 +5461,7 @@ function addColorToCart(productId, colorIndex){
 function addItemToEditingOrder(productId, colorIndex){
   const p = products.find(x=>x.id===productId);
   if(!p) return;
-  const existing = editingOrderItems.find(it=> it.productId===productId && (it.colorIndex ?? null) === (colorIndex ?? null));
+  const existing = editingOrderItems.find(it=> !it.packId && it.productId===productId && (it.colorIndex ?? null) === (colorIndex ?? null));
   const heldQty = existing ? existing.qty : 0;
   const stock = getAvailableStock(productId, colorIndex) ;
   if(heldQty >= stock){ toast('Stock disponible atteint ('+stock+')', true); return; }
@@ -5488,10 +5492,11 @@ function openPickerForEdit(){
 document.getElementById('eo-add-item').addEventListener('click', openPickerForEdit);
 
 function setCartQty(key, delta){
+  if(window.isPackKey && window.isPackKey(key)){ window.packSetQty(key, delta); return; }
   const {productId, colorIndex} = parseCartKey(key);
   const cur = cart[key] || 0;
   if(delta > 0){
-    const stock = getAvailableStock(productId, colorIndex);
+    const stock = getAvailableStock(productId, colorIndex) - (window.packHeld ? window.packHeld(productId, colorIndex) : 0);
     if(cur >= stock){ toast('Stock disponible atteint ('+stock+')', true); return; }
   }
   const next = Math.max(0, cur + delta);
@@ -5519,7 +5524,7 @@ function renderCart(){
     return `<div class="cart-row">
       <img class="cr-img" src="${info.img || placeholderImg()}">
       <div class="cr-info">
-        <div class="cr-name">${escapeHtml(info.name)}</div>
+        <div class="cr-name">${escapeHtml(info.name)}</div>${info.detail ? `<div class="cr-sub" style="font-size:11.5px;">${escapeHtml(info.detail)}</div>` : ''}
         <div class="cr-sub">${Number(info.price).toFixed(2)} DA × ${qty} = ${sub.toFixed(2)} DA</div>
       </div>
       <div class="cr-qty">
@@ -5575,7 +5580,29 @@ async function saveNewOrder(){
   let computedTotal = 0;
   let costTotal = 0;
   const touchedIds = new Set();
+  // 📦 packs : on vérifie d'abord que chaque pack existe encore et que ses pièces sont en stock
+  const packExp = {};
+  for(const key of keys){
+    if(!(window.isPackKey && window.isPackKey(key))) continue;
+    const ex = window.packExpand(key, cart[key]);
+    if(ex.error){ toast(ex.error + ' — retirez-le du panier', true); return; }
+    const low = ex.lines.find(l=> l.r.stock < l.qty);
+    if(low){ toast('Stock insuffisant pour le pack « ' + ex.pack.name + ' » : ' + low.r.name + ' (' + low.r.stock + ' en stock)', true); return; }
+    packExp[key] = ex;
+  }
   keys.forEach(key=>{
+    if(packExp[key]){
+      const ex = packExp[key];
+      ex.lines.forEach(l=>{
+        const r = l.r; touchedIds.add(r.p.id);
+        items.push({productId: r.p.id, ...(r.ci !== null ? {colorIndex: r.ci} : {}), code: r.code || '', name: r.name, price: l.unit, cost: r.cost, qty: l.qty, img: r.img || '', pack: ex.pack.name, packId: ex.pack.id});
+        costTotal += r.cost * l.qty;
+        if(r.c) r.c.qty = Math.max(0, (r.c.qty || 0) - l.qty);
+        else r.p.qty = Math.max(0, (r.p.qty || 0) - l.qty);
+      });
+      computedTotal += ex.total;
+      return;
+    }
     const {productId, colorIndex} = parseCartKey(key);
     const p = products.find(x=>x.id===productId);
     if(!p) return;
@@ -5597,7 +5624,7 @@ async function saveNewOrder(){
       p.qty = Math.max(0, p.qty - qty);
     }
   });
-  computedTotal -= bundleDiscount(items).total;   // offre lot (ex : 4 pour 1000 DA)
+  computedTotal -= bundleDiscount(items.filter(it=> !it.packId)).total;   // offre lot (ex : 4 pour 1000 DA) — hors packs
   const total = totalInput !== '' ? parseFloat(totalInput) : computedTotal;
   refreshCurrentInventoryView();
   const touchedProducts = products.filter(p=> touchedIds.has(p.id));
@@ -6362,5 +6389,6 @@ boot();
 <script src="myorders.js"></script>
 <script src="team-tools.js"></script>
 <script src="collage.js"></script>
+<script src="packs.js"></script>
 </body>
 </html>
