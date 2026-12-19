@@ -296,7 +296,7 @@
     const ca = sum(cur, o => o.total), caP = sum(prev, o => o.total);
     const profit = sum(cur, o => o.profit != null ? o.profit : o.total), profitP = sum(prev, o => o.profit != null ? o.profit : o.total);
     const delivered = cur.filter(isDelivered), returned = cur.filter(isReturned);
-    const inProgress = cur.filter(o => o.zr && o.zr.parcelId && !isDelivered(o) && !isReturned(o));
+    const inProgress = cur.filter(o => o.zr && o.zr.parcelId && !isDelivered(o) && !isReturned(o) && stageOf(o) !== 'cancelled');
     const fees = sum(delivered, o => Z(o).deliveryPrice) + sum(returned, o => Z(o).returnPrice);
     const net = sum(delivered, o => o.profit != null ? o.profit : o.total) - fees;
     const atZr = ALL.filter(o => isDelivered(o) && Z(o).finalAt && !Z(o).paid);   // suivi de l'encaissement depuis la v8 du relais
@@ -322,7 +322,7 @@
     pf.exList = Object.entries(EX || {}).filter(([, e]) => e && Number(e.amount) > 0 && e.date >= fromK && e.date <= toK).sort((a, b) => b[1].date.localeCompare(a[1].date) || String(b[1].at || '').localeCompare(String(a[1].at || '')));
     pf.ex = pf.exList.reduce((t, [, e]) => t + Number(e.amount), 0);
     pf.net = pf.sales - pf.cost - pf.deliv - pf.ret - pf.spDa - pf.ex;
-    const pend = cur.filter(o => !isDelivered(o) && !isReturned(o));
+    const pend = cur.filter(o => !isDelivered(o) && !isReturned(o) && stageOf(o) !== 'cancelled');
     pf.pendN = pend.length; pf.pendProfit = sum(pend, o => (Number(o.total) || 0) - costOf(o) - deliveryFee(o));
 
     // livraison par wilaya + type + délai

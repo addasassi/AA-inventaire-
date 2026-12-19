@@ -39,6 +39,7 @@ const STAGES = {
   en_livraison:'out_for_delivery', sortie_en_livraison:'out_for_delivery',
   commande_recue:'created', en_traitement:'created', appel_confirmation:'created', commande_confirmee:'created',
   en_preparation:'created', pret_a_expedier:'created',
+  annule:'cancelled', commande_annulee:'cancelled', supprime:'cancelled', colis_supprime:'cancelled',
   confirme_au_bureau:'in_transit', confirme_chez_partenaire:'in_transit', dispatch:'in_transit', vers_wilaya:'in_transit'
 };
 const strip = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/['’`]/g, '');
@@ -196,7 +197,7 @@ async function tenantOf(env){
 }
 
 /* ---------- ZR Express ---------- */
-class ZrError extends Error { constructor(msg, permanent){ super(msg); this.permanent = permanent; } }
+class ZrError extends Error { constructor(msg, permanent, status){ super(msg); this.permanent = permanent; this.status = status || 0; } }
 function authHeaders(env, mode){
   const key = String(env.ZR_API_KEY || '').trim().replace(/^"+|"+$/g, '');
   return mode === 'bearer' ? {Authorization: 'Bearer ' + key} : {'X-Api-Key': key};
@@ -218,7 +219,7 @@ async function zr(env, path, init = {}){
     if(Array.isArray(b.errors)) errs = b.errors.map(e => typeof e === 'string' ? e : (e.description || e.message || JSON.stringify(e))).join(' | ');
     else if(b.errors && typeof b.errors === 'object') errs = Object.entries(b.errors).map(([k, v]) => k + ': ' + [].concat(v).join(', ')).join(' | ');
     const msg = [b.title, b.detail, errs].filter(Boolean).join(' — ') || b.message || ('HTTP ' + r.status);
-    throw new ZrError(msg, r.status >= 400 && r.status < 500 && r.status !== 429 && r.status !== 401 && r.status !== 403);
+    throw new ZrError(msg, r.status >= 400 && r.status < 500 && r.status !== 429 && r.status !== 401 && r.status !== 403, r.status);
   }
   return body;
 }
@@ -430,10 +431,21 @@ async function sendOrder(env, id, force){
 async function trackOrder(env, o){
   const z = o.zr || {};
   if(!z.parcelId) return z;
-  const p = await zr(env, '/parcels/' + z.parcelId);
+  let p;
+  try{ p = await zr(env, '/parcels/' + z.parcelId); }
+  catch(e){
+    // 🗑️ colis supprimé dans ZR Express : on arrête de le suivre dans l'app
+    if(e && (e.status === 404 || e.status === 410)){
+      const nowIso = new Date().toISOString();
+      const nz = {...z, stage: 'cancelled', state: 'Supprimé chez ZR', status: 'cancelled', active: false, cancelledAt: nowIso, lastCheck: Date.now(), updatedAt: nowIso};
+      await saveZr(o.id, nz);
+      return nz;
+    }
+    throw e;
+  }
   let stage = stageOf(p.state) || z.stage || 'created';
   if(p.isReturn === true) stage = 'returned';
-  const final = stage === 'delivered' || stage === 'returned';
+  const final = stage === 'delivered' || stage === 'returned' || stage === 'cancelled';
   const sit = situationOf(p);
   const nowIso = new Date().toISOString();
   // dernier « reporté » (date prévue) : lu dans l'historique quand la situation change

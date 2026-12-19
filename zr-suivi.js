@@ -47,7 +47,18 @@
   ];
 
   let open = '';   // ligne ouverte (type|clé)
-  function parcels(){ return all().filter(o => o.zr && o.zr.parcelId); }
+  // 🗑️ colis supprimé chez ZR Express : on le retire du suivi (la commande reste dans l'historique)
+  window.zsDeleted = async id => {
+    const o = all().find(x => x.id === id); if(!o || !o.zr) return;
+    if(!confirm('Ce colis a été supprimé chez ZR Express ?\n' + ((o.customer && o.customer.name) || '') + ' — il ne sera plus suivi ni compté « en cours ».')) return;
+    const nowIso = new Date().toISOString();
+    o.zr = Object.assign({}, o.zr, {stage: 'cancelled', state: 'Supprimé chez ZR', status: 'cancelled', active: false, cancelledAt: nowIso, updatedAt: nowIso});
+    const ok = typeof saveOrderDoc === 'function' ? await saveOrderDoc(o) : false;
+    if(typeof toast === 'function') toast(ok ? '🗑️ Retiré du suivi ZR' : 'Échec — réessayez', !ok);
+    try{ if(typeof window.zsRender === 'function') window.zsRender(); }catch(e){}
+    try{ document.querySelectorAll('.zs-o').forEach(el => { if(el.getAttribute('onclick') === "zsOpen('" + id + "')") el.remove(); }); }catch(e){}
+  };
+  function parcels(){ return all().filter(o => o.zr && o.zr.parcelId && o.zr.stage !== 'cancelled'); }
 
   function card(o, col){
     const c = o.customer || {}, z = o.zr || {};
@@ -62,7 +73,8 @@
         ${/report/.test(norm(sit)) ? `<div class="zs-rep">📅 ${z.reportDate ? 'Reportée au <b>' + fmtDay(z.reportDate) + '</b>' : 'Date du report pas indiquée par ZR'}${(z.reportedAt || z.situationAt) ? ' · reportée le ' + fmtDay(dayKey(z.reportedAt || z.situationAt)) : ''}</div>` : ''}
 
         ${z.tracking ? `<div class="zs-o-t">${esc(z.tracking)}</div>` : ''}</div>
-      <div class="zs-o-r"><div class="zs-o-p">${money(o.total)}</div>${c.phone ? `<a href="tel:${esc(c.phone)}" onclick="event.stopPropagation()" aria-label="Appeler">📞</a>` : ''}</div></div>`;
+      <div class="zs-o-r"><div class="zs-o-p">${money(o.total)}</div>${c.phone ? `<a href="tel:${esc(c.phone)}" onclick="event.stopPropagation()" aria-label="Appeler">📞</a>` : ''}
+        ${!final(o) && (z.stage || 'created') === 'created' ? `<button class="zs-del" onclick="event.stopPropagation();zsDeleted('${esc(o.id)}')" title="Supprimée chez ZR">🗑️</button>` : ''}</div></div>`;
   }
   // affichage en mosaïque : 3 cases par ligne (seulement les états qui ont des colis), les états à 0 dans une petite ligne
   const SHORT = {'Commande annulée': 'Annulée', 'Commande reportée': 'Reportée', 'Rendez-vous client': 'Rendez-vous', 'Changement Stop desk': 'Chang. Stop desk',
@@ -272,6 +284,7 @@
       .zs-when{font-size:12.5px;font-weight:700;}
       .zs-o-t{display:inline-block;background:#FFCC00;color:#111;font-family:monospace;font-size:13px;font-weight:800;margin-top:7px;padding:3px 9px;border-radius:7px;letter-spacing:.02em;}
       .zs-o-r{text-align:right;white-space:nowrap;display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;gap:8px;}
+      .zs-del{border:0;border-radius:12px;background:#fde8e6;width:44px;height:38px;font-size:18px;cursor:pointer;}
       .zs-o-p{font-weight:900;font-size:15px;}
       .zs-o-r a{text-decoration:none;font-size:20px;background:#dcf3e6;border-radius:12px;padding:6px 9px;}
       .zs-empty{font-size:13px;color:var(--mauve-dark);padding:6px 4px;}
