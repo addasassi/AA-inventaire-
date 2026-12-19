@@ -610,6 +610,16 @@
 #ruptureBanner .rb-txt b{font-size:15px;}
 
 .qa-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 16px;}
+/* page des catégories : 4 tuiles compactes sur une ligne (comme dans une catégorie) */
+#catFolders .qa-grid{grid-template-columns:repeat(4,1fr);gap:8px;margin:22px 0 16px;}
+#catFolders .qa-tile{min-height:0;padding:10px 4px 9px;border-radius:16px;align-items:center;text-align:center;gap:0;}
+#catFolders .qa-tile::before{display:none;}
+#catFolders .qa-tile::after{width:50px;height:50px;right:-18px;bottom:-18px;}
+#catFolders .qa-ico{width:36px;height:36px;border-radius:12px;font-size:19px;margin:0 0 6px;}
+#catFolders .qa-title{font-size:11.5px;line-height:1.15;letter-spacing:0;white-space:nowrap;}
+#catFolders .qa-sub{display:none;font-size:10px;margin-top:2px;white-space:nowrap;}
+#catFolders .qa-tile.busy .qa-sub{display:block;}
+#catFolders .qa-badge{top:4px;right:4px;min-width:20px;height:20px;padding:0 5px;font-size:10.5px;}
 .qa-tile{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;border:0;border-radius:20px;padding:14px 14px 13px;min-height:112px;color:#fff;text-align:left;cursor:pointer;overflow:hidden;font-family:inherit;box-shadow:0 8px 20px -8px rgba(0,0,0,.35);transition:transform .15s ease, box-shadow .15s ease;}
 .qa-tile:active{transform:scale(.96);box-shadow:0 4px 10px -6px rgba(0,0,0,.4);}
 .qa-tile::after{content:"";position:absolute;right:-26px;bottom:-26px;width:92px;height:92px;border-radius:50%;background:rgba(255,255,255,.14);}

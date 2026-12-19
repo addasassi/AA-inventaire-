@@ -58,4 +58,14 @@
   build();
   setTimeout(build, 500);   // le bouton Collage est ajouté par collage.js
   new MutationObserver(build).observe(row, {childList: true});
+
+  // page des catégories : afficher la progression (⏳ 3/12) sous le titre de la tuile pendant la préparation
+  const folders = document.getElementById('catFolders');
+  if(folders) new MutationObserver(()=>{
+    folders.querySelectorAll('.qa-tile').forEach(t=>{
+      const sub = t.querySelector('.qa-sub');
+      const busy = !!sub && /^\s*⏳/.test(sub.textContent);
+      if(t.classList.contains('busy') !== busy) t.classList.toggle('busy', busy);
+    });
+  }).observe(folders, {childList: true, characterData: true, subtree: true});
 })();
