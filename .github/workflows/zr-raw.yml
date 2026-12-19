@@ -5,6 +5,7 @@ on:
       tn: {description: 'N° de suivi', required: true}
 permissions:
   contents: write
+  id-token: write
 jobs:
   run:
     runs-on: ubuntu-latest

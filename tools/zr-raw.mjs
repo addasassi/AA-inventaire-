@@ -1,3 +1,4 @@
+import './fs-auth.mjs';
 // Diagnostic : cherche l'API d'historique d'un colis ZR (TN)
 const FS = 'https://firestore.googleapis.com/v1/projects/aa-inventaire/databases/(default)/documents';
 const KEY = 'AIzaSyAfMIEi1MynF82Jp1j1J1BFQM5w8182JTo';

@@ -1,5 +1,6 @@
 // Sauvegarde quotidienne de Firestore (chiffrée AES-256-GCM) → dossier backup/ de la branche « backups »
 // Clé : meta/backup.key (créée au premier passage) — visible dans l'app (Statistiques → Sauvegardes).
+import './fs-auth.mjs';
 import fs from 'fs';
 import crypto from 'crypto';
 const FS = 'https://firestore.googleapis.com/v1/projects/aa-inventaire/databases/(default)/documents';

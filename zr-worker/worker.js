@@ -823,6 +823,28 @@ async function authLogin(req){
   return json({ok: true, token: await customToken(u), user: safe});
 }
 
+/* 🔐 Sauvegarde GitHub : le robot GitHub prouve son identité (jeton OIDC signé par GitHub), sans aucun secret stocké.
+   Seul le dépôt addasassi/AA-inventaire- est accepté. */
+let ghKeys = null;
+async function authGithub(req){
+  try{
+    if(!FCM_SA) throw new Error('FCM_SA manquant');
+    const {token} = await req.json();
+    const [h, p, s] = String(token || '').split('.');
+    const hd = JSON.parse(atob(h.replace(/-/g, '+').replace(/_/g, '/'))), pl = JSON.parse(atob(p.replace(/-/g, '+').replace(/_/g, '/')));
+    if(pl.iss !== 'https://token.actions.githubusercontent.com' || pl.aud !== 'atelier-zr' || String(pl.repository).toLowerCase() !== 'addasassi/aa-inventaire-' || !(pl.exp * 1000 > Date.now())) throw new Error('jeton refusé');
+    if(!ghKeys || !ghKeys.find(k => k.kid === hd.kid)) ghKeys = (await (await rawFetch('https://token.actions.githubusercontent.com/.well-known/jwks')).json()).keys;
+    const jwk = ghKeys.find(k => k.kid === hd.kid); if(!jwk) throw new Error('clé inconnue');
+    const key = await crypto.subtle.importKey('jwk', jwk, {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'}, false, ['verify']);
+    const sig = Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sig, new TextEncoder().encode(h + '.' + p))) throw new Error('signature');
+    const ct = await customToken({id: 'github-robot', role: 'service', name: 'GitHub'});
+    const r = await rawFetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=' + FS_KEY, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: ct, returnSecureToken: true})});
+    const j = await r.json(); if(!j.idToken) throw new Error('Firebase : ' + JSON.stringify(j).slice(0, 150));
+    return json({ok: true, idToken: j.idToken});
+  }catch(e){ return json({ok: false, error: e.message}, 403); }
+}
+
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type'};
@@ -1017,6 +1039,7 @@ export default {
       return json({ok: true, people: all.filter(u => u.role === 'worker').map(u => ({id: u.id, name: u.name})), hasAdmin: all.some(u => u.role === 'admin')});
     }
     if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
+    if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
     if(path === '/push/diag'){   // 🔍 pourquoi les notifications n'arrivent pas app fermée ?
       const u = new URL(req.url), tok = u.searchParams.get('fcm') || '';
       const out = {fcmKey: !!FCM_SA, auth: '', subs: 0, thisPhone: null, last: null, cron: null};
