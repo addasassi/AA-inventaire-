@@ -375,6 +375,33 @@
   .orders-summary .os-total{color:var(--mauve-dark);font-size:13px;font-weight:700;margin-top:2px;}
   .of-dates{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
   .of-dates .field{margin-bottom:0;}
+  /* ✨ en-tête des commandes : style moderne */
+  #btn-new-order{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;border-radius:20px;padding:14px 16px;
+    background:linear-gradient(135deg,#11998e 0%,#2ecc71 100%);color:#fff;box-shadow:0 10px 24px -10px rgba(17,153,142,.7);position:relative;overflow:hidden;}
+  #btn-new-order::after{content:"";position:absolute;right:-24px;top:-30px;width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,.13);}
+  #btn-new-order:active{transform:scale(.98);}
+  #btn-new-order .nob-ico{width:42px;height:42px;border-radius:14px;background:rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;flex-shrink:0;}
+  #btn-new-order .nob-txt{flex:1;font-size:17px;font-weight:800;line-height:1.2;}
+  #btn-new-order .nob-txt small{display:block;font-size:12px;font-weight:600;opacity:.9;}
+  #btn-new-order .nob-go{font-size:26px;font-weight:700;opacity:.9;z-index:1;}
+  .order-filters{border:0 !important;border-radius:20px !important;padding:12px !important;margin-top:14px !important;box-shadow:0 6px 20px -12px rgba(58,38,50,.35);}
+  .order-filters .of-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--cream,#f6efe9);border-radius:14px;padding:4px;margin-bottom:12px;}
+  .order-filters .of-seg .chip{border:0;background:transparent;border-radius:11px;padding:9px 4px;font-size:13px;font-weight:700;color:var(--mauve-dark,#6b4152);white-space:nowrap;}
+  .order-filters .of-seg .chip.active{background:linear-gradient(135deg,#3a2632,#6b4152);color:#fff;box-shadow:0 4px 10px -4px rgba(58,38,50,.6);}
+  .order-filters .of-row{display:flex;align-items:flex-end;gap:8px;margin-bottom:10px;}
+  .order-filters .of-row .of-emp{flex:1;margin:0;}
+  .order-filters label{font-size:11.5px !important;font-weight:700;color:var(--mauve-dark,#6b4152);margin-bottom:4px !important;}
+  .order-filters select,.order-filters input[type=date]{border-radius:12px !important;padding:10px 12px !important;font-size:14px !important;background:var(--cream,#f6efe9) !important;border:1px solid transparent !important;min-height:42px;}
+  .of-reset-btn{width:44px;height:44px;flex-shrink:0;border:0;border-radius:12px;background:var(--cream,#f6efe9);color:var(--plum,#3a2632);font-size:20px;font-weight:800;}
+  .of-reset-btn:active{transform:rotate(-90deg);transition:transform .2s;}
+  .orders-summary{background:linear-gradient(135deg,#3a2632 0%,#7a4a63 100%) !important;color:#fff !important;border-radius:20px !important;padding:14px 16px !important;
+    box-shadow:0 10px 24px -12px rgba(58,38,50,.7);}
+  .orders-summary .os-line{display:flex;align-items:baseline;justify-content:center;gap:8px;}
+  .orders-summary .os-num{font-size:30px;font-weight:900;line-height:1;}
+  .orders-summary .os-lbl{font-size:14px;font-weight:700;opacity:.9;}
+  #ordersSummary .os-new{background:rgba(255,255,255,.95) !important;color:#11845a !important;font-size:13.5px !important;}
+  #ordersSummary .os-new.zero{background:rgba(255,255,255,.18) !important;color:#fff !important;}
+  [data-theme=dark] .order-filters .of-seg,[data-theme=dark] .of-reset-btn{background:rgba(255,255,255,.06);}
   .order-card .oc-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;}
   .order-card .oc-name{font-weight:800;font-size:15px;color:var(--plum);}
   .order-card .oc-total{font-weight:800;font-size:16px;color:var(--mauve-dark);white-space:nowrap;}
@@ -963,19 +990,22 @@
 
   <section class="view" id="view-commandes">
     <div id="ordersHome">
-      <button class="btn-primary" id="btn-new-order">+ Nouvelle commande</button>
+      <button class="btn-primary" id="btn-new-order"><span class="nob-ico">＋</span><span class="nob-txt">Nouvelle commande<small>Ajouter une commande cliente</small></span><span class="nob-go">›</span></button>
 
       <div class="order-filters">
-        <div class="stats-presets" style="margin-bottom:12px;">
+        <div class="of-seg">
           <button type="button" class="chip active" id="of-filter-all">Toutes</button>
           <button type="button" class="chip" id="of-filter-deferred">🕓 Reportées</button>
           <button type="button" class="chip" id="of-filter-today">📅 Aujourd'hui</button>
         </div>
-        <div class="field">
-          <label>Filtrer par employé</label>
-          <select id="of-employee">
-            <option value="">Tous</option>
-          </select>
+        <div class="of-row">
+          <div class="field of-emp">
+            <label>👤 Employé</label>
+            <select id="of-employee">
+              <option value="">Tous</option>
+            </select>
+          </div>
+          <button type="button" class="of-reset-btn" id="of-reset" title="Réinitialiser les filtres">↺</button>
         </div>
         <div class="of-dates">
           <div class="field">
@@ -987,7 +1017,6 @@
             <input type="date" id="of-date-to">
           </div>
         </div>
-        <button type="button" class="btn-secondary" id="of-reset">Réinitialiser les filtres</button>
       </div>
 
       <div id="ordersSummary" class="orders-summary"></div>
@@ -4984,8 +5013,8 @@ function renderOrdersHistory(){
   const filterActive = ordersFilterDeferredOnly || document.getElementById('of-employee').value || document.getElementById('of-date-from').value || document.getElementById('of-date-to').value;
   const filteredTotal = filtered.reduce((sum,o)=> sum + Number(o.total || 0), 0);
   summaryEl.innerHTML = filterActive
-    ? `${filtered.length} commande${filtered.length>1?'s':''} correspondante${filtered.length>1?'s':''}`
-    : `${orders.length} commande${orders.length>1?'s':''} au total`;
+    ? `<div class="os-line"><span class="os-num">${filtered.length}</span><span class="os-lbl">commande${filtered.length>1?'s':''} correspondante${filtered.length>1?'s':''}</span></div>`
+    : `<div class="os-line"><span class="os-num">${orders.length}</span><span class="os-lbl">commande${orders.length>1?'s':''} au total</span></div>`;
   if(filtered.length === 0){
     wrap.innerHTML = '<div class="empty"><h3>Aucun résultat</h3><p>Aucune commande ne correspond à ces filtres.</p></div>';
     return;

@@ -748,7 +748,7 @@
   const cssP = document.createElement('style');
   cssP.textContent = `
     .oc-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 2px 4px;}
-    .oc-cut-btn{margin-left:auto;border:1.5px dashed var(--mauve,#b48aa3);background:transparent;color:inherit;border-radius:12px;padding:10px 14px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;}
+    .oc-cut-btn{margin-left:auto;border:0;background:var(--card,#fff);color:var(--plum,#3a2632);border-radius:14px;padding:10px 14px;font:inherit;font-size:14px;font-weight:800;cursor:pointer;box-shadow:0 4px 14px -8px rgba(58,38,50,.5);}
     .oc-cut-btn + .oc-actions-btn{margin-left:0;}
     .oc-cut{margin:16px 0;cursor:pointer;}
     #ordersSummary .os-new{margin:10px auto 0;display:table;padding:7px 14px;border-radius:999px;background:#e3f4ea;color:#1f8a4c;font-size:14px;font-weight:700;}
@@ -783,7 +783,7 @@
       #labelPrintModal .lp-page{display:block;max-width:none;box-shadow:none;margin:0;page-break-after:always;break-after:page;}
       #labelPrintModal .lp-page:last-child{page-break-after:auto;break-after:auto;}
     }
-    .oc-actions-btn{border:none;border-radius:12px;padding:11px 18px;font:inherit;font-size:15px;font-weight:800;background:var(--plum,#3a2632);color:#fff;cursor:pointer;}
+    .oc-actions-btn{border:none;border-radius:14px;padding:11px 18px;font:inherit;font-size:15px;font-weight:800;background:linear-gradient(135deg,#7b2ff7,#f107a3);color:#fff;cursor:pointer;box-shadow:0 8px 18px -8px rgba(241,7,163,.6);}
     .oc-actions-btn:disabled{opacity:.4;}
     .oc-actions-btn span{background:#fff;color:var(--plum,#3a2632);border-radius:999px;padding:1px 8px;margin-left:4px;font-size:13px;}
     #ocActionsModal{position:fixed;inset:0;z-index:10040;background:rgba(0,0,0,.45);display:none;align-items:flex-end;justify-content:center;}
