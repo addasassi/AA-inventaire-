@@ -4245,6 +4245,16 @@ document.getElementById('btn-print-color-barcodes').addEventListener('click', as
 });
 /* ---------- 📤 Envoyer les photos disponibles (avec le prix) ---------- */
 let shareQueue = [];
+/* Canvas → JPEG sans attendre : dans l'APK, cv.toBlob() attendait parfois un toucher de l'écran
+   (Android ne redessine pas tant qu'on ne touche pas) → la préparation se bloquait. toDataURL est immédiat. */
+function canvasJpeg(cv, q){
+  const d = cv.toDataURL('image/jpeg', q || 0.92);
+  const bin = atob(d.slice(d.indexOf(',') + 1));
+  const u8 = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Blob([u8], {type: 'image/jpeg'});
+}
+window.canvasJpeg = canvasJpeg;
 function loadImg(src){
   return new Promise((res, rej)=>{ const im = new Image(); im.onload = ()=>res(im); im.onerror = rej; im.src = src; });
 }
@@ -4290,7 +4300,7 @@ async function priceImageFile(src, price, name){
   g.lineTo(x + r, y + bh); g.arc(x + r, y + r, r, Math.PI/2, Math.PI*1.5); g.closePath(); g.fill(); g.restore();
   g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.textAlign = 'center';
   g.fillText(label, x + bw / 2, y + bh / 2 + fs * 0.04);
-  const blob = await new Promise(res=> cv.toBlob(res, 'image/jpeg', 0.95));
+  const blob = canvasJpeg(cv, 0.95);
   return new File([blob], name + '.jpg', {type:'image/jpeg'});
 }
 function availablePhotos(cat, withOut){

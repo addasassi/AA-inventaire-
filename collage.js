@@ -91,7 +91,7 @@
       rr(g, bx, by, bw, bh, bh / 2); g.fillStyle = '#fff'; g.fill(); g.restore();
       g.fillStyle = PLUM; g.fillText(label, x + TW / 2, by + bh / 2 + 3);
     }
-    const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92));
+    const blob = window.canvasJpeg ? window.canvasJpeg(cv, 0.92) : await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92));
     return blob;
   }
 
