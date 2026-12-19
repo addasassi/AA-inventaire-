@@ -850,6 +850,80 @@ async function authGithub(req){
   }catch(e){ return json({ok: false, error: e.message}, 403); }
 }
 
+/* ---------- 💬 Messenger (lecture) : ميطا → relais → Firestore (msgConvs) → Atelier Stock ----------
+   Secrets Cloudflare : META_PAGE_TOKEN, META_APP_SECRET, META_VERIFY (mot libre choisi par l'admin).
+   Le jeton de la page n'est JAMAIS envoyé à l'app : l'app lit Firestore, le relais parle à ميطا. */
+const GRAPH = 'https://graph.facebook.com/v21.0';
+async function metaSig(env, raw, header){
+  if(!env.META_APP_SECRET || !header) return false;
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.META_APP_SECRET), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  const mac = [...new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(raw)))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const got = String(header).replace(/^sha256=/, '');
+  if(got.length !== mac.length) return false;
+  let d = 0; for(let i = 0; i < mac.length; i++) d |= mac.charCodeAt(i) ^ got.charCodeAt(i);
+  return d === 0;
+}
+async function metaProfile(env, psid){
+  try{
+    const r = await rawFetch(`${GRAPH}/${psid}?fields=name,first_name,last_name,profile_pic&access_token=${encodeURIComponent(env.META_PAGE_TOKEN)}`);
+    if(r.ok){ const j = await r.json(); return {name: j.name || [j.first_name, j.last_name].filter(Boolean).join(' '), pic: j.profile_pic || ''}; }
+  }catch(e){}
+  return {name: '', pic: ''};
+}
+async function metaStore(env, ev){
+  const m = ev.message; if(!m || !m.mid) return null;
+  const echo = !!m.is_echo;
+  const psid = String(echo ? ev.recipient.id : ev.sender.id);
+  const at = new Date(Number(ev.timestamp) || Date.now()).toISOString();
+  const att = (m.attachments || []).map(a => ({type: String(a.type || ''), url: String((a.payload && a.payload.url) || '')})).filter(a => a.url);
+  const msg = {mid: m.mid, from: echo ? 'page' : 'user', text: String(m.text || ''), att, at};
+  const mid = encodeURIComponent(m.mid.replace(/[^A-Za-z0-9_-]/g, '').slice(-120) || String(Date.now()));
+  await fsSetDoc(`msgConvs/${psid}/msgs/${mid}`, msg);
+  const conv = (await fsGetDoc(`msgConvs/${psid}`)) || {};
+  const upd = {psid, last: msg.text || (att.length ? '📷 ' + att[0].type : ''), lastAt: at, lastFrom: msg.from};
+  if(!echo){
+    upd.lastUserAt = at;
+    upd.unread = (Number(conv.unread) || 0) + 1;
+    if(m.referral || ev.referral) upd.fromAd = true;
+    if(!conv.name){ Object.assign(upd, await metaProfile(env, psid)); }
+  }else upd.unread = 0;
+  await fsSetDoc(`msgConvs/${psid}`, {...conv, ...upd});
+  return echo ? null : {name: upd.name || conv.name || 'Cliente', text: upd.last};
+}
+async function metaWebhook(req, env, ctx){
+  const u = new URL(req.url);
+  if(req.method === 'GET'){   // vérification par ميطا lors du branchement
+    if(env.META_VERIFY && u.searchParams.get('hub.mode') === 'subscribe' && u.searchParams.get('hub.verify_token') === env.META_VERIFY)
+      return new Response(u.searchParams.get('hub.challenge') || '', {status: 200});
+    return new Response('forbidden', {status: 403});
+  }
+  const raw = await req.text();
+  if(!await metaSig(env, raw, req.headers.get('X-Hub-Signature-256'))) return new Response('bad signature', {status: 403});
+  ctx.waitUntil((async () => {
+    try{
+      const body = JSON.parse(raw), notes = [];
+      for(const e of body.entry || []) for(const ev of e.messaging || []){
+        const n = await metaStore(env, ev).catch(err => { console.log('msg', err.message); return null; });
+        if(n) notes.push(n);
+      }
+      if(notes.length){
+        const subs = (await pushSubs()).filter(s => s.fcm);
+        await fcmSend(subs, notes.slice(-3).map((n, i) => ({id: 'msg' + Date.now() + i, kind: 'msg', title: '💬 ' + n.name, body: n.text.slice(0, 120)})));
+      }
+      await fsSetDoc('meta/metaHook', {at: new Date().toISOString(), n: notes.length});
+    }catch(e){ console.log('webhook', e.message); }
+  })());
+  return new Response('EVENT_RECEIVED', {status: 200});
+}
+async function metaStatus(env){   // 🔍 diagnostic sans jamais renvoyer de secret
+  const out = {token: !!env.META_PAGE_TOKEN, appSecret: !!env.META_APP_SECRET, verify: !!env.META_VERIFY};
+  if(env.META_PAGE_TOKEN){
+    try{ const j = await (await rawFetch(`${GRAPH}/me?fields=id,name&access_token=${encodeURIComponent(env.META_PAGE_TOKEN)}`)).json(); out.page = j.name || null; out.error = j.error ? j.error.message : undefined; }catch(e){ out.error = e.message; }
+  }
+  try{ out.lastHook = await fsGetDoc('meta/metaHook'); }catch(e){}
+  return out;
+}
+
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type'};
@@ -1045,6 +1119,8 @@ export default {
     }
     if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
+    if(path === '/meta/webhook') return metaWebhook(req, env, ctx);
+    if(path === '/meta/status') return json(await metaStatus(env));
     if(path === '/push/diag'){   // 🔍 pourquoi les notifications n'arrivent pas app fermée ?
       const u = new URL(req.url), tok = u.searchParams.get('fcm') || '';
       const out = {fcmKey: !!FCM_SA, auth: '', subs: 0, thisPhone: null, last: null, cron: null};
