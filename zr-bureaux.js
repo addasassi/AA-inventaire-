@@ -216,6 +216,7 @@
       .zr-copy.ok{background:#1e7b45;color:#fff;}
       .zr-edit{flex:0 0 auto !important;background:#f3ece4;color:${DARK};padding:11px 13px !important;}
       .zr-add{width:100%;border:2px dashed ${DARK};background:#fffbe6;color:${DARK};border-radius:14px;padding:13px;font-weight:800;font-size:14px;margin-top:6px;}
+      .zr-img{width:100%;border:0;border-radius:14px;background:${DARK};color:${YELLOW};font-weight:800;font-size:14px;padding:12px;margin:0 0 10px;box-shadow:0 6px 16px -8px rgba(0,0,0,.5);}
       .zr-empty{text-align:center;padding:30px 10px;color:#7a6a5a;font-weight:700;}
       #zrModal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:flex-end;justify-content:center;}
       #zrModal .zr-m{background:#fff;width:100%;max-width:520px;max-height:90vh;overflow:auto;border-radius:20px 20px 0 0;padding:16px;box-sizing:border-box;border-top:6px solid ${YELLOW};}
@@ -280,6 +281,7 @@
     if(!items.length) html += `<div class="zr-empty">Aucun bureau trouvé pour « ${esc(query)} »</div>`;
     groups.forEach(g=>{
       html += `<div class="zr-wil"><div class="zr-wil-h"><div class="zr-num">${String(g.n).padStart(2,'0')}</div><div class="zr-wn">${esc(g.w)}</div><div class="zr-wa">${esc(g.wa)}</div></div>`;
+      if(g.items.length > 1 && !query) html += `<button class="zr-img" data-n="${g.n}">📸 Image des ${g.items.length} bureaux de ${esc(g.w)}</button>`;
       g.items.forEach(b=>{
         const ph = [];
         phones(b.desk).forEach(p=> ph.push(`<a class="desk" href="${telHref(p)}"><span class="lbl">STOP DESK</span> ${esc(p)}</a>`));
@@ -300,6 +302,101 @@
     wrap.querySelectorAll('.zr-copy').forEach(btn=> btn.onclick = ()=>{ const b = list.find(x=>x.id===btn.dataset.id); if(b) doCopy(copyText(b), btn); });
     wrap.querySelectorAll('.zr-edit').forEach(btn=> btn.onclick = ()=> openEdit(btn.dataset.id));
     const add = document.getElementById('zr-add'); if(add) add.onclick = ()=> openEdit(null);
+    wrap.querySelectorAll('.zr-img').forEach(btn=> btn.onclick = ()=> wilayaImage(Number(btn.dataset.n), btn));
+  }
+
+  /* ---------- 📸 une image avec TOUS les bureaux d'une wilaya (à envoyer aux clientes) ---------- */
+  function wrapLines(g, text, maxW){
+    const out = []; let line = '';
+    String(text || '').split(/\s+/).forEach(w=>{
+      const t = line ? line + ' ' + w : w;
+      if(g.measureText(t).width > maxW && line){ out.push(line); line = w; } else line = t;
+    });
+    if(line) out.push(line);
+    return out;
+  }
+  function rrect(g, x, y, w, h, r){ g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+  async function wilayaImage(n, btn){
+    const items = list.filter(b=> Number(b.n) === n).sort((a, b)=> String(a.name).localeCompare(String(b.name)));
+    if(!items.length) return;
+    const old = btn.textContent; btn.disabled = true; btn.textContent = '⏳ Préparation…';
+    try{
+      const W = 1080, P = 48, F = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Arabic", sans-serif';
+      const cv = document.createElement('canvas'), g = cv.getContext('2d');
+      // mesure de chaque carte
+      const cardW = W - P * 2, inner = cardW - 64;
+      g.font = '600 30px ' + F;
+      const cards = items.map(b=>{
+        g.font = '600 30px ' + F; g.direction = 'rtl';
+        const ar = b.addrAr ? wrapLines(g, b.addrAr, inner) : [];
+        g.direction = 'ltr'; g.font = '500 25px ' + F;
+        const fr = b.addr ? wrapLines(g, b.addr, inner) : [];
+        const ph = phones(b.desk);
+        const h = 54 + 60 + (ar.length ? ar.length * 44 + 8 : 0) + (fr.length ? fr.length * 34 + 10 : 0) + (ph.length ? 54 : 0) + 8;
+        return {b, ar, fr, ph, h};
+      });
+      const headH = 230, footH = 120, gap = 24;
+      const H = headH + 26 + cards.reduce((t, c)=> t + c.h + gap, 0) + 10 + footH;
+      cv.width = W; cv.height = H;
+      // fond
+      g.fillStyle = '#f6f1e7'; g.fillRect(0, 0, W, H);
+      // en-tête jaune
+      g.fillStyle = '#FFCC00'; g.fillRect(0, 0, W, headH);
+      g.fillStyle = 'rgba(0,0,0,.06)'; g.beginPath(); g.arc(W - 40, 30, 170, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#111'; rrect(g, P, 44, 92, 92, 22); g.fill();
+      g.fillStyle = '#FFCC00'; g.font = '900 44px "Arial Black", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(String(n).padStart(2, '0'), P + 46, 92);
+      g.fillStyle = '#111'; g.textAlign = 'left'; g.direction = 'ltr';
+      g.font = '800 48px ' + F; g.fillText(items[0].w, P + 120, 76);
+      g.font = '600 28px ' + F; g.fillText('Bureaux ZR Express — Stop desk', P + 120, 122);
+      g.textAlign = 'right'; g.direction = 'rtl'; g.font = '800 40px ' + F;
+      g.fillText('مكاتب ZR Express في ' + (items[0].wa || items[0].w), W - P, 186);
+      // cartes
+      let y = headH + 26;
+      cards.forEach(c=>{
+        g.save(); g.shadowColor = 'rgba(0,0,0,.08)'; g.shadowBlur = 18; g.shadowOffsetY = 4;
+        g.fillStyle = '#fff'; rrect(g, P, y, cardW, c.h, 26); g.fill(); g.restore();
+        g.fillStyle = '#FFCC00'; rrect(g, P, y, 12, c.h, 6); g.fill();
+        let yy = y + 54;
+        g.textBaseline = 'middle';
+        g.fillStyle = '#111'; g.direction = 'ltr'; g.textAlign = 'left'; g.font = '800 36px ' + F;
+        g.fillText('📍 ' + c.b.name, P + 36, yy);
+        g.direction = 'rtl'; g.textAlign = 'right'; g.fillStyle = '#5b4a3a'; g.font = '700 32px ' + F;
+        if(c.b.nameAr) g.fillText(c.b.nameAr, P + cardW - 32, yy);
+        yy += 60;
+        g.fillStyle = '#222'; g.font = '600 30px ' + F;
+        c.ar.forEach(l=>{ g.fillText(l, P + cardW - 32, yy); yy += 44; });
+        if(c.ar.length) yy += 8;
+        g.direction = 'ltr'; g.textAlign = 'left'; g.fillStyle = '#555'; g.font = '500 25px ' + F;
+        c.fr.forEach(l=>{ g.fillText(l, P + 36, yy); yy += 34; });
+        if(c.fr.length) yy += 10;
+        if(c.ph.length){
+          yy -= 6;
+          const label = '📞 ' + c.ph.join('  /  ');
+          g.font = '800 30px ' + F;
+          const bw = Math.min(g.measureText(label).width + 44, cardW - 64);
+          g.fillStyle = '#FFCC00'; rrect(g, P + 32, yy, bw, 54, 27); g.fill();
+          g.fillStyle = '#111'; g.fillText(label, P + 54, yy + 28);
+        }
+        y += c.h + gap;
+      });
+      // pied : logo de la boutique
+      g.fillStyle = '#111'; g.fillRect(0, H - footH, W, footH);
+      let lx = P;
+      try{
+        const logo = await new Promise((ok, ko)=>{ const im = new Image(); im.onload = ()=> ok(im); im.onerror = ko; im.src = 'kolech-logo.png'; });
+        g.save(); g.beginPath(); g.arc(P + 40, H - footH / 2, 40, 0, Math.PI * 2); g.fillStyle = '#fff'; g.fill(); g.clip();
+        g.drawImage(logo, P, H - footH / 2 - 40, 80, 80); g.restore(); lx = P + 100;
+      }catch(e){}
+      g.fillStyle = '#FFCC00'; g.direction = 'rtl'; g.textAlign = 'right'; g.font = '800 34px ' + F;
+      g.fillText('كلش 100 ألف — توصيل لـ 58 ولاية', W - P, H - footH / 2);
+      // enregistrement (APK : dossier « Bureaux ZR »)
+      const blob = window.canvasJpeg ? window.canvasJpeg(cv, 0.92) : await new Promise(r=> cv.toBlob(r, 'image/jpeg', 0.92));
+      const name = 'bureaux-zr-' + String(n).padStart(2, '0') + '-' + norm(items[0].w).replace(/\s+/g, '-') + '.jpg';
+      if(typeof saveBlob === 'function') saveBlob(blob, name, 'Bureaux ZR');
+      else{ const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+    }catch(e){ if(typeof toast === 'function') toast('Image impossible : ' + (e && e.message || e), true); }
+    finally{ btn.disabled = false; btn.textContent = old; }
   }
 
   function openEdit(id){
