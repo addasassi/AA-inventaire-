@@ -717,22 +717,25 @@ async function dailySummary(force){
 /* ---------- 📸 Photos du jour (heure d'Algérie) ---------- */
 const PHOTO_TIMES = ['06:00'];
 const PHOTO_TEST = {day: '2026-12-19', time: '03:50'};   // essai unique demandé par l'admin
-async function dailyPhotosPush(){
+async function dailyPhotosPush(force){
   const now = new Date(Date.now() + 3600 * 1000);
   const day = now.toISOString().slice(0, 10), hm = now.toISOString().slice(11, 16);
   const mins = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const cur = mins(hm);
   const due = PHOTO_TIMES.concat(PHOTO_TEST.day === day ? [PHOTO_TEST.time] : []).find(t => cur >= mins(t) && cur <= mins(t) + 3);
-  if(!due) return;
-  const key = day + ' ' + due;
+  if(!due && !force) return {skip: 'pas l\'heure', hm};
+  const key = force ? day + ' test-' + hm : day + ' ' + due;
   const st = await fsGetDoc('meta/photoDaily').catch(() => null);
-  if(st && st.last === key) return;
+  if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
   await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString()});
   const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
   const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
-  const subs = (await pushSubs()).filter(s => s.fcm && admins.has(String(s.user || '')));
+  const all = (await pushSubs()).filter(s => s.fcm);
+  let subs = all.filter(s => admins.has(String(s.user || '')));
+  if(!subs.length) subs = all.filter(s => !s.user);   // téléphone enregistré avant la connexion : nom vide
   if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', title: '📸 Photos du jour',
     body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
+  return {sent: subs.length, phones: all.length, admins: [...admins], users: all.map(s => s.user || '(vide)'), last: fcmLast};
 }
 
 /* ---------- HTTP ---------- */
@@ -935,6 +938,7 @@ export default {
       return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
     if(path === '/push/summary-test'){ return json(await dailySummary(true)); }   // aperçu du résumé (envoie aux admins)
+    if(path === '/push/photos-now'){ return json(await dailyPhotosPush(true)); }   // 📸 essai immédiat (ouvrir le lien)
     if(path === '/push/key'){ const k = await getPushKeys(); return json({key: k.pub}); }
     if(path === '/push/recent'){
       const q = (await fsGetDoc('meta/pushQueue')) || {};
