@@ -314,7 +314,10 @@
       return learned[c.wilayaCode + '|' + c.deliveryType] || learned[c.wilayaCode] || SP.retDefault;
     };
     const costOf = o => o.costTotal != null ? Number(o.costTotal) || 0 : (o.profit != null ? (Number(o.total) || 0) - Number(o.profit) : 0);
-    const pf = {sales: sum(delivered, o => o.total), cost: sum(delivered, costOf), deliv: sum(delivered, deliveryFee), ret: sum(returned, returnFee), retEst};
+    // 💰 même base que l'accueil : colis LIVRÉS / RETOURNÉS pendant la période (date de livraison, pas de création)
+    const finIn = o => { const f = Z(o).finalAt; const t = f ? Date.parse(f) : NaN; return t >= R.from.getTime() && t < R.to.getTime(); };
+    const delF = ALL.filter(o => isDelivered(o) && finIn(o)), retF = ALL.filter(o => isReturned(o) && finIn(o));
+    const pf = {sales: sum(delF, o => o.total), cost: sum(delF, costOf), deliv: sum(delF, deliveryFee), ret: sum(retF, returnFee), retEst, nDel: delF.length, nRet: retF.length};
     const fromK = dayKey(R.from), toK = dayKey(R.to - 1);
     pf.spDays = Object.entries(SP.days || {}).filter(([d, e]) => e && Number(e.eur) > 0 && d >= fromK && d <= toK).sort((a, b) => b[0].localeCompare(a[0]));
     pf.spEur = pf.spDays.reduce((t, [, e]) => t + Number(e.eur), 0);
@@ -570,10 +573,10 @@
     return section('💰 Bénéfice réel', `
       <div class="pf-big ${p.net < 0 ? 'neg' : ''}"><div class="pf-big-l">Ce qui reste dans ta poche</div><div class="pf-big-v">${money(p.net)}</div></div>
       <div class="pf-lines">
-        ${line('💵', 'Ventes livrées', p.sales, S.delivered.length + ' commande' + (S.delivered.length > 1 ? 's' : ''), 1)}
+        ${line('💵', 'Ventes livrées', p.sales, p.nDel + ' commande' + (p.nDel > 1 ? 's' : ''), 1)}
         ${line('🧵', "Prix d'achat des articles", p.cost, '', -1)}
         ${line('🚚', 'Livraison ZR', p.deliv, '', -1)}
-        ${line('↩️', 'Retours ZR', p.ret, S.returned.length + ' retour' + (S.returned.length > 1 ? 's' : '') + (p.retEst ? ` · ${p.retEst} estimé${p.retEst > 1 ? 's' : ''}` : ''), -1)}
+        ${line('↩️', 'Retours ZR', p.ret, p.nRet + ' retour' + (p.nRet > 1 ? 's' : '') + (p.retEst ? ` · ${p.retEst} estimé${p.retEst > 1 ? 's' : ''}` : ''), -1)}
         ${line('📣', 'Sponsor', p.spDa, p.spEur ? (Math.round(p.spEur * 100) / 100) + ' €' : 'rien saisi', -1)}
         ${line('🧾', 'Dépenses extra', p.ex, p.exList.length ? p.exList.length + ' dépense' + (p.exList.length > 1 ? 's' : '') + ' (emballage, sachets…)' : 'rien saisi', -1)}
         <div class="pf-l pf-tot"><span>= Bénéfice</span><b class="${p.net < 0 ? 'neg' : 'pos'}">${money(p.net)}</b></div>
@@ -611,7 +614,7 @@
         <button onclick="zrSpSettings()">Enregistrer les réglages</button>
         <div class="st-hint" style="margin:8px 0 0">Livraison et retour : prix donnés par ZR pour chaque colis. Sinon tarif ZR de la wilaya (livraison) ou le prix ci-dessus (retour).</div>
       </details>
-    `, 'Commandes de la période qui sont livrées, moins tous les frais.');
+    `, 'Colis livrés pendant la période (date de livraison), moins tous les frais — même calcul que l\'accueil.');
   }
   function vbars(arr, labels){
     const max = Math.max(...arr, 1);
