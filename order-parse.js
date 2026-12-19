@@ -51,6 +51,27 @@
     37: ['تندوف', 'tindouf']
   };
 
+  /* ---------- 🧠 ce que l'app a appris des corrections (partagé avec toute l'équipe : meta/parseLearn) ---------- */
+  let LEARN = {aliases: [], nameStop: []};
+  try{ const c = JSON.parse(localStorage.getItem('parseLearn') || 'null'); if(c) LEARN = c; }catch(e){}
+  function listenLearn(){
+    try{
+      if(typeof db === 'undefined' || !db) return;
+      db.collection('meta').doc('parseLearn').onSnapshot(d => {
+        const v = d.exists ? d.data() : {};
+        LEARN = {aliases: Array.isArray(v.aliases) ? v.aliases : [], nameStop: Array.isArray(v.nameStop) ? v.nameStop : []};
+        try{ localStorage.setItem('parseLearn', JSON.stringify(LEARN)); }catch(e){}
+        IDX = null;   // index reconstruit avec les nouveaux alias
+      }, () => {});
+    }catch(e){}
+  }
+  async function learnPush(field, val){
+    try{
+      if(typeof db === 'undefined' || !db || typeof firebase === 'undefined') return;
+      await db.collection('meta').doc('parseLearn').set({[field]: firebase.firestore.FieldValue.arrayUnion(val)}, {merge: true});
+    }catch(e){}
+  }
+
   /* ---------- index des lieux ---------- */
   let IDX = null;
   function buildIndex(){
@@ -73,6 +94,11 @@
         (arByCode[code] || []).filter(x => x.fr === fr && x.ar).forEach(x => keys.add(N(x.ar)));
         com.push({code: Number(code), fr, keys: [...keys].filter(k => k.length >= 3)});
       });
+    });
+    // alias appris (« لعلمة » → El Eulma…)
+    (LEARN.aliases || []).forEach(a => {
+      const c = com.find(x => x.code === Number(a.code) && x.fr === a.fr);
+      if(c && a.k && a.k.length >= 3 && !c.keys.includes(a.k)) c.keys.push(a.k);
     });
     return {wil, com};
   }
@@ -194,22 +220,59 @@
       if(off){ r.officeOption = off.commune + ' (' + off.type + ')'; r.sure.office = true; }
     }
 
+    // nom : prénom et nom écrits sur 2 lignes (« الاسم: محمد » + « اللقب: بن علي », « Nom: … » + « Prénom: … »)
+    const FIRST_RE = /^\s*(?:ال)?[اإأ]سم(?:ي)?\s*[:：\-–]\s*|^\s*pr[ée]nom\s*[:：\-–]\s*/i;
+    const LAST_RE = /^\s*(?:ال)?لقب(?:ي)?\s*[:：\-–]\s*|^\s*nom(?:\s+de\s+famille)?\s*[:：\-–]\s*/i;
+    const fl = lines.find(l => FIRST_RE.test(l) && !/لقب|nom\s*(et|&)/i.test(l));
+    const ll = lines.find(l => LAST_RE.test(l) && !/[اإأ]سم|pr[ée]nom/i.test(l));
+    const twoPart = (fl && ll && fl !== ll) ? [fl.replace(FIRST_RE, '').trim(), ll.replace(LAST_RE, '').trim()].filter(x => x && !/\d{4,}/.test(x)) : null;
+
     // nom : étiquette (« الاسم و اللقب », « اسم و لقب », « اسمي », « يسموني », « nom »…), sinon 1re ligne sans chiffres qui n'est pas un lieu
     const lab = lines.map(l => { const m = l.match(NAME_LBL); const rest = m ? l.slice(m[0].length).trim() : ''; return rest && !/\d{6,}/.test(rest) ? [l, rest] : null; }).find(Boolean);
-    if(lab) r.name = cleanName(lab[1]);
+    if(twoPart && twoPart.length === 2) r.name = cleanName(twoPart[1] + ' ' + twoPart[0]);   // « اللقب الاسم »
+    else if(lab) r.name = cleanName(lab[1]);
     else{
       const cand = lines.map(l => l.replace(PHONE_IN, ' | ').split('|')[0].trim()).find(l => l && !/\d/.test(l) && l.length <= 40 && !STOP_RE.test(l) && !ADDR_RE.test(N(l))
         && !(I && (findIn(l, I.wil).some(h => h.score >= 100) || findIn(l, I.com).some(h => h.score >= 100)))
         && !(I && (findIn(l, I.wil).some(h => h.score >= 95) || findIn(l, I.com).some(h => h.score >= 95)))
         && !/^(ولايه|بلديه|wilaya|commune|السلام|سلام|عسلامه|salam|slm|bonjour|bonsoir|مرحبا|راني|انا|نحب|حبيت|بغيت|من فضلك|السلعه|المنتوج)/i.test(N(l))
         && !/(حبيت|نحب|نطلب|بغيت|عليكم|commande|نشري)/i.test(N(l)));
-      if(cand) r.name = cleanName(cand);
+      if(cand){
+        r.name = cleanName(cand);
+        // un seul mot (« Amina ») : le nom de famille est souvent sur la ligne d'à côté
+        if(r.name && !/\s/.test(r.name)){
+          const i = lines.findIndex(l => l.includes(cand));
+          const okLine = l => l && !/\d/.test(l) && l.length <= 25 && !/\s.*\s.*\s/.test(l) && !STOP_RE.test(l) && !ADDR_RE.test(N(l))
+            && !(I && (findIn(l, I.wil).some(h => h.score >= 95) || findIn(l, I.com).some(h => h.score >= 95)))
+            && !/(حبيت|نحب|نطلب|بغيت|عليكم|commande|نشري|السلام|salam|bonjour|شكرا|merci)/i.test(N(l));
+          const nx = lines[i + 1];
+          if(i >= 0 && okLine(nx)) r.name = cleanName(cand + ' ' + nx);
+        }
+      }
     }
-    r.sure.name = !!lab;
+    r.sure.name = !!lab || !!twoPart;
 
     // adresse : ligne avec حي / شارع / cité…
     const ad = lines.map(l => l.replace(/^\s*(العنوان|عنوان|adresse|address)\s*[:：\-]\s*/i, '')).find(l => ADDR_RE.test(N(l)) && !/0[5-7]\d{8}/.test(l.replace(/\s/g, '')));
     if(ad) r.address = ad.trim();
+    // « ولاية سطيف بلدية العلمة حي الشهداء » → l'adresse commence à « حي » (wilaya / commune déjà dans leurs champs)
+    if(r.address && I){
+      const ws = r.address.split(/\s+/);
+      const k = ws.findIndex(w => ADDR_RE.test(N(w)));
+      if(k > 0){
+        const pre = ws.slice(0, k).join(' ');
+        const rest = N(pre).replace(/\b(ولايه|بلديه|wilaya|commune|دائره|daira)\b/g, ' ').trim();
+        const isPlace = !rest || findIn(rest, I.wil).some(h => h.score >= 95) || findIn(rest, I.com).some(h => h.score >= 95);
+        if(isPlace) r.address = ws.slice(k).join(' ');
+      }
+    }
+    // le nom ne doit jamais se retrouver dans l'adresse
+    if(r.address && r.name){
+      let a = r.address;
+      r.name.split(/\s+/).filter(w => w.length >= 3).forEach(w => { a = a.replace(new RegExp('(^|\\s)' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'g'), ' '); });
+      a = a.replace(/\s+/g, ' ').trim();
+      if(a.length >= 3) r.address = a; else r.address = '';
+    }
 
     // total (« 365 الف » = 3650 DA)
     for(const l of lines){
@@ -228,14 +291,27 @@
   function cleanName(v){
     let t = String(v || '').trim();
     for(let i = 0; i < 2; i++) t = t.replace(NAME_LBL, '').trim();   // « انا اسمي : … » ou étiquette répétée
+    // mots appris qui ne sont pas des noms (corrigés par l'équipe)
+    const stop = new Set((LEARN.nameStop || []).map(w => N(w)));
+    if(stop.size) t = t.split(/\s+/).filter(w => !stop.has(N(w))).join(' ');
     return t.replace(/^[:：\-–\s]+/, '').trim();
   }
 
   /* ---------- IA (relais ZR) ---------- */
-  async function aiParse(text){
+  async function aiParse(text, r){
     if(!window.zrCall) return null;
     try{
-      const j = await window.zrCall('/parse', {text});
+      // la wilaya trouvée + la liste officielle de ses communes : l'IA choisit dans la liste (moins d'erreurs)
+      const body = {text};
+      const I = idx();
+      const W = I && r && r.wilaya ? I.wil.find(w => w.name === r.wilaya) : null;
+      if(W){
+        const fr = ((typeof communesByWilaya !== 'undefined' && communesByWilaya) || {})[W.code] || [];
+        const ar = (((typeof communeArByCode !== 'undefined' && communeArByCode) || {})[W.code] || []);
+        body.wilaya = W.name;
+        body.communes = fr.map(c => { const a = ar.find(x => x.fr === c && x.ar); return a ? c + ' (' + a.ar + ')' : c; });
+      }
+      const j = await window.zrCall('/parse', body);
       return j && j.ok ? j.data : null;
     }catch(e){ return null; }
   }
@@ -277,23 +353,70 @@
     });
   }
 
-  function install(){
-    const old = document.getElementById('text-import-btn');
-    if(!old || old._smart) return;
-    const btn = old.cloneNode(true); btn._smart = true;
-    old.replaceWith(btn);
-    btn.addEventListener('click', async () => {
-      const text = document.getElementById('text-import').value;
-      const statusEl = document.getElementById('text-import-status');
-      if(!text.trim()){ toast('Collez le texte du client d\'abord', true); return; }
-      if(!idx()){ toast('La liste des wilayas se charge… réessayez dans 2 secondes', true); return; }
-      const label = btn.textContent;
+  /* ---------- ✅ double vérification : ce que l'IA lit autrement que l'analyse locale ---------- */
+  function aiView(a){
+    const I = idx(); if(!a || !I) return {};
+    const v = {};
+    let W = null;
+    if(a.wilaya_code && Number(a.wilaya_code) >= 1 && Number(a.wilaya_code) <= 58) W = I.wil.find(w => w.code === Number(a.wilaya_code));
+    if(!W && a.wilaya){ const h = findIn(a.wilaya, I.wil); if(h.length) W = h[0].item; }
+    if(W) v.wilaya = W.name;
+    if(W && a.commune){ const h = findIn(a.commune, I.com.filter(c => c.code === W.code)); if(h.length) v.commune = h[0].item.fr; }
+    if(a.name) v.name = cleanName(a.name);
+    return v;
+  }
+  const sameName = (x, y) => { const a = N(x).split(' ').filter(Boolean), b = N(y).split(' ').filter(Boolean); return !a.length || !b.length || a.every(w => b.includes(w)) || b.every(w => a.includes(w)); };
+  function clearHints(){ document.querySelectorAll('.af-hint').forEach(h => h.remove()); document.querySelectorAll('.af-conflict').forEach(e => e.classList.remove('af-conflict')); }
+  function hint(fieldId, label, value, apply){
+    const el = document.getElementById(fieldId); if(!el) return;
+    el.classList.add('af-conflict');
+    const h = document.createElement('div'); h.className = 'af-hint';
+    h.innerHTML = '🤖 L\'IA lit ' + label + ' : <b></b> <button type="button">Utiliser</button> <button type="button" class="af-no">✕</button>';
+    h.querySelector('b').textContent = value;
+    h.querySelector('button').onclick = () => { apply(value); el.classList.remove('af-conflict'); h.remove(); };
+    h.querySelector('.af-no').onclick = () => { el.classList.remove('af-conflict'); h.remove(); };
+    el.insertAdjacentElement('afterend', h);
+  }
+  function setWilaya(w){
+    const ws = document.getElementById('o-wilaya'); if(!ws) return;
+    if(typeof setSelectValueOrCustom === 'function') setSelectValueOrCustom(ws, w); else ws.value = w;
+    if(typeof refreshCommuneOrOfficeOptions === 'function') refreshCommuneOrOfficeOptions();
+  }
+  function setCommune(c){
+    const cs = document.getElementById('o-commune'); if(!cs) return;
+    cs.disabled = false;
+    if(typeof setSelectValueOrCustom === 'function') setSelectValueOrCustom(cs, c); else cs.value = c;
+    cs.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+
+  /* ---------- analyse (bouton, collage automatique, capture d'écran) ---------- */
+  let lastRun = '', running = false, lastParse = null;
+  async function analyze(opts){
+    opts = opts || {};
+    const ta = document.getElementById('text-import');
+    const btn = document.getElementById('text-import-btn');
+    const statusEl = document.getElementById('text-import-status');
+    const text = ta ? ta.value : '';
+    if(!text.trim()){ if(!opts.auto) toast('Collez le texte du client d\'abord', true); return; }
+    if(!idx()){ toast('La liste des wilayas se charge… réessayez dans 2 secondes', true); return; }
+    if(running) return;
+    running = true; lastRun = text;
+    const label = btn ? btn.textContent : '';
+    try{
+      clearHints();
       let r = localParse(text); r._text = text;
-      const needAi = !r.wilaya || (r.deliveryType !== 'stopdesk' && !r.commune) || (r.deliveryType === 'stopdesk' && !r.officeOption) || !r.phone || !r.name;
-      if(needAi && window.zrCall){
-        btn.disabled = true; btn.textContent = '🤖 Analyse…';
-        r = mergeAi(r, await aiParse(text));
-        btn.disabled = false; btn.textContent = label;
+      const local = {name: r.name, wilaya: r.wilaya, commune: r.commune};
+      let a = null;
+      if(window.zrCall){
+        if(btn){ btn.disabled = true; btn.textContent = '🤖 Analyse + vérification…'; }
+        a = await aiParse(text, r);   // ✅ toujours : sert de 2e avis
+      }
+      r = mergeAi(r, a);
+      // le nom ne doit pas rester dans l'adresse (même si c'est l'IA qui l'a mis)
+      if(r.address && r.name){
+        const nw = new Set(N(r.name).split(' ').filter(w => w.length >= 3));
+        const ad = r.address.split(/\s+/).filter(w => !nw.has(N(w))).join(' ').trim();
+        r.address = ad.length >= 3 ? ad : '';
       }
       if(typeof applyImportedOrder === 'function') applyImportedOrder(r);
       { const p1 = document.getElementById('o-phone'), p2 = document.getElementById('o-phone2');
@@ -303,20 +426,158 @@
       if(r.name) filled.push('o-name'); if(r.phone) filled.push('o-phone'); if(r.wilaya) filled.push('o-wilaya');
       if(r.commune || r.officeOption) filled.push('o-commune'); if(r.address) filled.push('o-address');
       mark(filled);
+      // désaccords local / IA → en rouge, avec la proposition de l'IA en un toucher
+      const v = aiView(a);
+      let conflicts = 0;
+      if(v.wilaya && local.wilaya && v.wilaya !== local.wilaya){ conflicts++; hint('o-wilaya', 'la wilaya', v.wilaya, w => { setWilaya(w); if(v.commune) setCommune(v.commune); }); }
+      else if(r.deliveryType !== 'stopdesk' && v.commune && r.commune && v.commune !== r.commune && (!v.wilaya || v.wilaya === r.wilaya)){ conflicts++; hint('o-commune', 'la commune', v.commune, setCommune); }
+      { const alt = (v.name && !sameName(v.name, r.name || '')) ? v.name : (local.name && !sameName(local.name, r.name || '') ? local.name : '');
+        if(alt && r.name){ conflicts++; hint('o-name', 'un autre nom', alt, n => { document.getElementById('o-name').value = n; }); } }
+      lastParse = {text, name: r.name, wilaya: r.wilaya, commune: r.commune, delivery: r.deliveryType};
       const miss = [];
       if(!r.phone) miss.push(r.phoneBad ? 'téléphone (faux/incomplet)' : 'téléphone'); if(!r.wilaya) miss.push('wilaya');
       if(r.wilaya && r.deliveryType !== 'stopdesk' && !r.commune) miss.push('commune');
       if(r.wilaya && r.deliveryType === 'stopdesk' && !r.officeOption) miss.push('bureau');
-      statusEl.style.display = 'block';
-      statusEl.innerHTML = (miss.length ? '⚠️ À compléter : <b>' + miss.join(', ') + '</b>. ' : '✅ ')
-        + 'Les champs <span class="af-key">surlignés</span> ont été remplis automatiquement' + (r.ai ? ' (avec l\'aide de l\'IA 🤖)' : '') + ' — vérifiez-les avant d\'enregistrer.';
-      clearTimeout(statusEl._t); statusEl._t = setTimeout(() => { statusEl.style.display = 'none'; }, 9000);
+      if(statusEl){
+        statusEl.style.display = 'block';
+        statusEl.innerHTML = (conflicts ? '🔴 <b>' + conflicts + ' désaccord' + (conflicts > 1 ? 's' : '') + '</b> avec l\'IA : vérifiez les champs en rouge. ' : '')
+          + (miss.length ? '⚠️ À compléter : <b>' + miss.join(', ') + '</b>. ' : (conflicts ? '' : '✅ '))
+          + 'Les champs <span class="af-key">surlignés</span> ont été remplis automatiquement' + (a ? ' et vérifiés par l\'IA 🤖' : '') + '.';
+        clearTimeout(statusEl._t); statusEl._t = setTimeout(() => { statusEl.style.display = 'none'; }, conflicts ? 20000 : 9000);
+      }
+    }finally{
+      running = false;
+      if(btn){ btn.disabled = false; btn.textContent = label; }
+    }
+  }
+
+  /* ---------- 📸 capture d'écran de la conversation → texte ---------- */
+  function shrink(file){
+    return new Promise((ok, ko) => {
+      const im = new Image(), u = URL.createObjectURL(file);
+      im.onload = () => {
+        const k = Math.min(1, 1400 / Math.max(im.width, im.height));
+        const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(u); ok(c.toDataURL('image/jpeg', 0.85));
+      };
+      im.onerror = e => { URL.revokeObjectURL(u); ko(e); };
+      im.src = u;
     });
+  }
+  async function fromShots(files, btn){
+    if(!files || !files.length) return;
+    if(!window.zrCall){ toast('Relais ZR non configuré : lecture des captures impossible', true); return; }
+    const old = btn.textContent; btn.disabled = true;
+    try{
+      const texts = [];
+      for(let i = 0; i < files.length; i++){
+        btn.textContent = '⏳ Lecture ' + (i + 1) + '/' + files.length + '…';
+        const img = await shrink(files[i]);
+        let j = null;
+        try{ j = await window.zrCall('/ocr', {image: img}); }catch(e){ j = {ok: false, error: e.message}; }
+        if(j && j.ok && j.text) texts.push(String(j.text).trim());
+        else toast('Capture ' + (i + 1) + ' illisible' + (j && j.error ? ' : ' + j.error : ''), true);
+      }
+      if(!texts.length) return;
+      const ta = document.getElementById('text-import');
+      ta.value = texts.join('\n');
+      await analyze({auto: true});
+    }finally{ btn.disabled = false; btn.textContent = old; }
+  }
+
+  /* ---------- 🧠 apprendre des corrections au moment d'enregistrer la commande ---------- */
+  function learnFrom(before){
+    const p = before.parse; if(!p) return;
+    const I = idx();
+    // commune corrigée → le mot de la cliente devient un alias de la bonne commune
+    if(I && before.delivery === 'domicile' && before.commune && before.commune !== p.commune){
+      const W = I.wil.find(w => w.name === before.wilaya);
+      const C = I.com.find(c => c.fr === before.commune && (!W || c.code === W.code));
+      if(C){
+        const base = N(p.text.replace(/(\+?213|0)\s*[5-7](?:[\s.\-]*\d){8}/g, ' '));
+        const words = base.split(' ').filter(w => w && !/\d/.test(w));
+        const nameW = new Set(N(before.name).split(' '));
+        const wilK = new Set(I.wil.flatMap(w => w.keys));
+        let best = null;
+        for(let i = 0; i < words.length; i++) for(let k = 1; k <= 3 && i + k <= words.length; k++){
+          const g = words.slice(i, i + k).join(' ');
+          if(g.length < 3 || words.slice(i, i + k).some(w => nameW.has(w)) || wilK.has(g)) continue;
+          C.keys.concat([N(C.fr)]).forEach(key => {
+            const d = lev(stripAl(g), stripAl(key)) / Math.max(stripAl(key).length, 1);
+            if(!best || d < best.d) best = {g, d};
+          });
+        }
+        if(best && best.d <= 0.5 && !C.keys.includes(best.g)){
+          C.keys.push(best.g);
+          learnPush('aliases', {k: best.g, code: C.code, fr: C.fr});
+        }
+      }
+    }
+    // nom corrigé : les mots enlevés ne sont pas des noms (« ماما », « الزبونة »…)
+    if(p.name && before.name && p.name !== before.name){
+      const keep = new Set(N(before.name).split(' '));
+      N(p.name).split(' ').filter(w => w.length >= 2 && !keep.has(w)).forEach(w => {
+        if(!(LEARN.nameStop || []).includes(w)){ (LEARN.nameStop = LEARN.nameStop || []).push(w); learnPush('nameStop', w); }
+      });
+    }
+  }
+  function hookSave(){
+    if(typeof window.saveNewOrder !== 'function' || window.saveNewOrder._learn) return;
+    const orig = window.saveNewOrder;
+    const wrapped = async function(){
+      const val = id => { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; };
+      const before = {parse: lastParse, name: val('o-name'), wilaya: val('o-wilaya'), commune: val('o-commune'),
+        delivery: lastParse ? lastParse.delivery : 'domicile', n: (typeof orders !== 'undefined' && orders) ? orders.length : 0};
+      const res = await orig.apply(this, arguments);
+      try{
+        const saved = (typeof orders !== 'undefined' && orders && orders.length > before.n);
+        if(saved){ if(before.parse && before.parse.text) learnFrom(before); lastParse = null; clearHints(); }
+      }catch(e){}
+      return res;
+    };
+    wrapped._learn = true;
+    window.saveNewOrder = wrapped;
+  }
+
+  function install(){
+    const old = document.getElementById('text-import-btn');
+    if(!old || old._smart) return;
+    const btn = old.cloneNode(true); btn._smart = true;
+    old.replaceWith(btn);
+    btn.addEventListener('click', () => analyze({}));
+    // ⚡ analyse automatique dès qu'un message est collé
+    const ta = document.getElementById('text-import');
+    if(ta){
+      ta.addEventListener('paste', () => setTimeout(() => analyze({auto: true}), 60));
+      let prevLen = ta.value.length;
+      ta.addEventListener('input', () => {
+        const jump = ta.value.length - prevLen; prevLen = ta.value.length;
+        if(jump > 15 && ta.value !== lastRun) setTimeout(() => analyze({auto: true}), 60);   // collé par le clavier
+      });
+    }
+    // 📸 bouton « Capture d'écran »
+    const shot = document.createElement('button');
+    shot.type = 'button'; shot.className = 'btn-secondary'; shot.id = 'text-shot-btn';
+    shot.textContent = '📸 Lire une capture d\'écran de la conversation';
+    const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.multiple = true; fi.style.display = 'none';
+    shot.onclick = () => fi.click();
+    fi.onchange = () => { const f = [...(fi.files || [])].slice(0, 4); fi.value = ''; fromShots(f, shot); };
+    btn.insertAdjacentElement('afterend', shot); shot.insertAdjacentElement('afterend', fi);
     const st = document.createElement('style');
     st.textContent = `.auto-filled{background:#fff6d6 !important;border-color:#f2c14e !important;box-shadow:0 0 0 2px rgba(242,193,78,.25);}
       html[data-theme="dark"] .auto-filled{background:#3a3218 !important;}
-      .af-key{background:#fff6d6;border:1px solid #f2c14e;border-radius:6px;padding:0 5px;color:#5a4300;}`;
+      .af-key{background:#fff6d6;border:1px solid #f2c14e;border-radius:6px;padding:0 5px;color:#5a4300;}
+      .af-conflict{background:#ffe3e0 !important;border-color:#e0574a !important;box-shadow:0 0 0 2px rgba(224,87,74,.25) !important;}
+      html[data-theme="dark"] .af-conflict{background:#4a2420 !important;}
+      .af-hint{margin:6px 0 10px;padding:8px 10px;border-radius:10px;background:#fff0ee;border:1px solid #f0b4ad;font-size:13px;color:#7a2c24;display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+      .af-hint b{color:#3a2632;}
+      .af-hint button{border:0;border-radius:8px;padding:5px 10px;font-weight:800;font-size:12.5px;background:#e0574a;color:#fff;}
+      .af-hint button.af-no{background:transparent;color:#7a2c24;padding:5px 6px;}
+      #text-shot-btn{margin-top:8px;width:100%;}`;
     document.head.appendChild(st);
+    listenLearn();
+    hookSave();
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
   window.smartParseOrder = localParse;

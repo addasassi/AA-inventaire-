@@ -979,18 +979,43 @@ export default {
         const sys = `Tu lis un message de cliente algérienne (arabe, darija, français, arabizi) pour une commande livrée par ZR Express.
 Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 {"name": nom et prénom ou "", "phone": numéro algérien 0XXXXXXXXX ou "", "wilaya_code": numéro de wilaya 1-58 ou null, "wilaya": nom officiel de la wilaya en français ou "", "commune": nom officiel de la commune en français ou "", "address": quartier / rue / repère ou "", "delivery": "stopdesk" si elle récupère au bureau/agence/stop desk, "domicile" si livraison à la maison, sinon null, "office": ville du bureau stop desk ou ""}
-Règles : n'invente rien ; une ville/commune citée (ex. "فالعلمة" = El Eulma, "بوسعادة" = Bou Saada) va dans "commune" et permet de déduire la wilaya ; "دزاير/العاصمة"=Alger, "بقاية/بجاية"=Béjaïa, "وهران/wahran"=Oran ; "اسمي/nesmi/smiti" = "je m'appelle" (ne fait pas partie du nom).`;
+Règles : n'invente rien ; une ville/commune citée (ex. "فالعلمة" = El Eulma, "بوسعادة" = Bou Saada) va dans "commune" et permet de déduire la wilaya ; "دزاير/العاصمة"=Alger, "بقاية/بجاية"=Béjaïa, "وهران/wahran"=Oran ; "اسمي/nesmi/smiti" = "je m'appelle" (ne fait pas partie du nom).
+NOM : "name" = seulement le nom de la personne (prénom ET nom de famille s'ils sont donnés, même sur deux lignes : "الاسم" = prénom, "اللقب" = nom de famille), écrit comme dans le message. Jamais de salutation, de lieu, de produit ni de mot comme "الزبونة", "ماما", "اختي". Le nom ne va JAMAIS dans "address".
+ADRESSE : "address" = seulement quartier / cité / rue / repère (حي، شارع، قرب…), sans le nom de la personne, sans la wilaya ni la commune si elles sont seules.`;
+        const hintW = String(body.wilaya || '').slice(0, 60);
+        const hintC = Array.isArray(body.communes) ? body.communes.slice(0, 160).map(x => String(x).slice(0, 60)).join(' | ') : '';
+        const sysFull = sys + (hintW && hintC ? `\nLa wilaya semble être "${hintW}". Si c'est bien elle, "commune" doit être EXACTEMENT un nom de cette liste (choisis le plus proche de ce qu'écrit la cliente, même avec une faute ou en arabe) : ${hintC}` : '');
         const models = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct'];
         let out = null, err = '';
         for(const m of models){
           try{
-            const r = await env.AI.run(m, {messages: [{role: 'system', content: sys}, {role: 'user', content: text}], max_tokens: 300, temperature: 0});
+            const r = await env.AI.run(m, {messages: [{role: 'system', content: sysFull}, {role: 'user', content: text}], max_tokens: 300, temperature: 0});
             const raw = typeof r === 'string' ? r : (r && (r.response || r.result || '')) || '';
             const obj = typeof raw === 'object' ? raw : JSON.parse((String(raw).match(/\{[\s\S]*\}/) || ['{}'])[0]);
             if(obj && typeof obj === 'object'){ out = obj; break; }
           }catch(e){ err = String(e && e.message || e).slice(0, 200); }
         }
         return out ? json({ok: true, data: out}) : json({ok: false, error: err || 'réponse IA illisible'}, 502);
+      }
+      if(path === '/ocr'){   // 📸 capture d'écran d'une conversation → texte des messages de la cliente
+        if(!env.AI) return json({ok: false, error: 'IA non activée'}, 501);
+        const img = String(body.image || '');
+        if(!/^data:image\/(jpeg|png|webp);base64,/.test(img) || img.length > 4_000_000) return json({ok: false, error: 'image invalide'}, 400);
+        const prompt = `C'est une capture d'écran d'une conversation (Messenger, WhatsApp, Instagram…) entre une boutique et une cliente algérienne.
+Recopie EXACTEMENT, ligne par ligne, le texte écrit par la cliente qui sert à la commande : nom, prénom, téléphone, wilaya, commune, adresse, bureau / stop desk.
+Les messages de la cliente sont en général à GAUCHE (bulles grises) ; ceux de la boutique à DROITE (bulles colorées) : ignore ceux de la boutique, l'heure, les réactions, les boutons et la barre du haut.
+Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige pas les chiffres. Réponds UNIQUEMENT avec ce texte.`;
+        const models = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/google/gemma-3-12b-it'];
+        let text = '', err = '';
+        for(const m of models){
+          try{
+            const r = await env.AI.run(m, {messages: [{role: 'user', content: [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: img}}]}], max_tokens: 700, temperature: 0});
+            const raw = typeof r === 'string' ? r : (r && (r.response || r.result || '')) || '';
+            text = (typeof raw === 'string' ? raw : JSON.stringify(raw)).replace(/^```[a-z]*\n?|```$/g, '').trim();
+            if(text.length >= 5) return json({ok: true, text, model: m});
+          }catch(e){ err = String(e && e.message || e).slice(0, 200); }
+        }
+        return json({ok: false, error: err || 'texte introuvable sur la capture'}, 502);
       }
       if(path === '/hubs'){   // bureaux Stop Desk de ZR pour une wilaya (liste officielle, pour le formulaire)
         const code = Number(body.wilayaCode);
