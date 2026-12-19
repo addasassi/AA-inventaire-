@@ -18,6 +18,6 @@ service cloud.firestore {
       allow write: if isAdmin()
         || (signedIn() && request.auth.uid == id && request.resource.data.role == resource.data.role);   // sa propre fiche
     }
-    match /{path=**}  { allow read, write: if signedIn(); }
+    match /{col}/{rest=**} { allow read, write: if signedIn() && col != 'users'; }   // commandes, clientes, …
   }
 }
