@@ -103,7 +103,7 @@
     let pw = null;
     try{ if(P.Power) pw = await P.Power.status(); }catch(e){}
     if(pw) rows.push(line(pw.ignoring, 'App autorisée à fonctionner en arrière-plan (batterie)', pw.ignoring ? '' : '<a href="#" onclick="Capacitor.Plugins.Power.request();return false;" style="font-weight:800">👉 Appuyez ici et choisissez « Autoriser »</a>'
-      + (/xiaomi|redmi|poco|oppo|realme|vivo|huawei|honor|infinix|tecno|itel/.test(pw.brand || '') ? '<br>Sur ce téléphone, activez aussi « Démarrage automatique » : <a href="#" onclick="Capacitor.Plugins.Power.openSettings();return false;" style="font-weight:800">ouvrir les paramètres de l\'app</a>' : '')));
+      + (/xiaomi|redmi|poco|oppo|oneplus|realme|vivo|huawei|honor|infinix|tecno|itel|samsung/.test(pw.brand || '') ? '<br>Sur ce téléphone, activez aussi « Démarrage automatique » : <a href="#" onclick="Capacitor.Plugins.Power.openSettings();return false;" style="font-weight:800">ouvrir les paramètres de l\'app</a>' : '')));
     else rows.push(line(false, 'Réglage batterie non disponible', 'Installez la dernière version de l\'APK (page Releases « apk »).'));
     // 3) relais + Firebase
     if(perm === 'granted') await nativeSubscribe(true);   // ré-enregistre ce téléphone + envoie une notification de test
