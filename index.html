@@ -4767,7 +4767,8 @@ document.getElementById('btn-add-worker').addEventListener('click', async ()=>{
   const pin = document.getElementById('w-pin').value.trim();
   if(!name || !/^\d{4}$/.test(pin)){ toast('Nom et code PIN à 4 chiffres requis', true); return; }
   await loadUsers();
-  users.push({id:'u'+Date.now(), role:'worker', name, pin});
+  users.push({id:'u'+Date.now(), role:'worker', name, pin: await hashPassClient(pin)});   // 🔐 PIN chiffré
+  toast('Notez bien le code ' + pin + ' : il ne sera plus affiché');
   await saveUsers();
   toast('Employé ajouté');
   document.getElementById('w-name').value=''; document.getElementById('w-pin').value='';
@@ -4779,7 +4780,7 @@ function renderTeam(){
   if(workers.length===0){ wrap.innerHTML = '<p style="font-size:12.5px;color:var(--mauve-dark);">Aucun employé pour le moment.</p>'; return; }
   wrap.innerHTML = '<div class="cat-title">Employés (' + workers.length + ')</div>' + workers.map(w=>`
     <div class="team-item">
-      <div><div class="n">${escapeHtml(w.name)}</div><div class="p">Code PIN : ${w.pin}</div></div>
+      <div><div class="n">${escapeHtml(w.name)}</div><div class="p">Code PIN : ${/^pbkdf2\$/.test(String(w.pin||'')) ? '🔒 ••••' : escapeHtml(String(w.pin||''))}</div></div>
       <button onclick="removeWorker('${w.id}')">Retirer</button>
     </div>`).join('');
 }

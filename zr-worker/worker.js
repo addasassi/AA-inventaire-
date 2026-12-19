@@ -811,7 +811,12 @@ async function authLogin(req){
     }
   }else if(b.id && /^\d{4}$/.test(String(b.pin || ''))){
     const c = all.find(x => x.role === 'worker' && x.id === b.id);
-    if(c && String(c.pin) === String(b.pin)) u = c;
+    const sp = c ? String(c.pin || '') : '';
+    if(c && (sp.startsWith('pbkdf2$') ? await checkPass(sp, String(b.pin)) : sp === String(b.pin))) u = c;
+    // ancien PIN en clair → remplacé par une empreinte
+    if(u && !sp.startsWith('pbkdf2$')){
+      try{ const h = await hashPass(String(b.pin)); await fetch(`${FS}/users/${u._doc}?key=${FS_KEY}&updateMask.fieldPaths=pin`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fields: {pin: {stringValue: h}}})}); }catch(e){}
+    }
   }
   if(!u){
     f.n++; if(f.n >= 5){ f.until = Date.now() + 5 * 60000; f.n = 0; }
