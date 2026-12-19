@@ -27,6 +27,7 @@
 </script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 <style>
   :root{
     --cream:#f6efe9;
@@ -1505,6 +1506,45 @@ try{
   FIREBASE_OK = true;
 }catch(e){ FIREBASE_OK = false; }
 
+/* ---------- 🔐 Connexion sécurisée : le relais vérifie le mot de passe / le PIN et donne un jeton Firebase ---------- */
+const AUTH_API = 'https://atelier-zr.mohammedsassiadda.workers.dev';
+let fbAuth = null;
+try{ fbAuth = firebase.auth(); }catch(e){ fbAuth = null; }
+const authReady = new Promise(res=>{
+  if(!fbAuth) return res(null);
+  let done = false;
+  const un = fbAuth.onAuthStateChanged(u=>{ if(done) return; done = true; try{ un(); }catch(e){} res(u); });
+  setTimeout(()=>{ if(!done){ done = true; res(fbAuth.currentUser); } }, 5000);
+});
+async function authLoginCall(body){
+  let j = {};
+  try{
+    const r = await fetch(AUTH_API + '/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    j = await r.json().catch(()=> ({}));
+    if(!r.ok || !j.ok) throw new Error(j.error || ('Erreur ' + r.status));
+  }catch(e){ throw new Error(e.message && !/fetch/i.test(e.message) ? e.message : 'Connexion impossible — vérifiez Internet'); }
+  if(!fbAuth) throw new Error('Module de connexion absent — mettez l\'app à jour');
+  await fbAuth.signInWithCustomToken(j.token);
+  return j.user;
+}
+// empreinte du mot de passe (jamais le mot de passe lui-même) — même format que le relais
+async function hashPassClient(pass){
+  const enc = new TextEncoder(), salt = crypto.getRandomValues(new Uint8Array(16));
+  const k = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 10000}, k, 256));
+  const b = a => btoa(String.fromCharCode(...a));
+  return 'pbkdf2$10000$' + b(salt) + '$' + b(bits);
+}
+// liste des employés pour l'écran de connexion (avant d'être connecté)
+async function loadPeople(){
+  try{
+    const j = await (await fetch(AUTH_API + '/auth/people', {cache: 'no-store'})).json();
+    if(j && j.ok) return j;
+  }catch(e){}
+  return null;
+}
+
+
 let users = [];
 let products = [];
 let currentUser = null;
@@ -1958,6 +1998,8 @@ function getSavedSession(){
 }
 
 async function boot(){
+  const authUser = await authReady;
+  if(getSavedSession() && fbAuth && !authUser) clearSession();   // 🔐 ancienne session sans jeton : se reconnecter une fois
   const saved = getSavedSession();
   // Déjà connecté : on lit les comptes depuis la copie du téléphone (instantané)
   // et on entre tout de suite ; la vérification avec le serveur se fait ensuite.
@@ -1982,7 +2024,10 @@ async function boot(){
   try{
     await withTimeout(loadUsers(), 5000);
   }catch(e){ users = users || []; }
-  const admin = users.find(u=>u.role==='admin');
+  // pas encore connecté : la liste vient du relais (noms seulement, jamais les codes)
+  let hasAdminRemote = null;
+  if(!users.length){ const p = await loadPeople(); if(p){ users = p.people.map(x=> ({...x, role: 'worker'})); hasAdminRemote = p.hasAdmin; } }
+  const admin = users.find(u=>u.role==='admin') || hasAdminRemote;
 
   if(saved){
     const u = users.find(x=>x.id===saved.id);
@@ -2009,7 +2054,7 @@ document.getElementById('btn-setup').addEventListener('click', async ()=>{
   const email = document.getElementById('su-email').value.trim().toLowerCase();
   const pass = document.getElementById('su-pass').value;
   if(!name || !email || !pass){ toast('Merci de remplir tous les champs', true); return; }
-  users.push({id:'u'+Date.now(), role:'admin', name, email, password:obf(pass)});
+  users.push({id:'u'+Date.now(), role:'admin', name, email, password: await hashPassClient(pass)});
   await saveUsers();
   currentUser = users[users.length-1];
   saveSession(currentUser);
@@ -2031,14 +2076,19 @@ document.getElementById('switchWorker').addEventListener('click', ()=>{
 });
 
 document.getElementById('btn-admin-login').addEventListener('click', async ()=>{
-  await loadUsers();
   const email = document.getElementById('li-email').value.trim().toLowerCase();
   const pass = document.getElementById('li-pass').value;
-  const u = users.find(x=>x.role==='admin' && x.email===email && x.password===obf(pass));
-  if(!u){ toast('Email ou mot de passe incorrect', true); return; }
-  currentUser = u;
-  saveSession(u);
-  enterApp();
+  if(!email || !pass){ toast('Email et mot de passe requis', true); return; }
+  const btn = document.getElementById('btn-admin-login'); const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Connexion…';
+  try{
+    const user = await authLoginCall({email, pass});
+    try{ await withTimeout(loadUsers(), 5000); }catch(e){}
+    currentUser = users.find(x=>x.id===user.id) || user;
+    saveSession(currentUser);
+    enterApp();
+  }catch(e){ toast(e.message, true); }
+  finally{ btn.disabled = false; btn.textContent = old; }
 });
 
 function renderWorkerPicker(){
@@ -2074,14 +2124,14 @@ pinPad.addEventListener('click', async (e)=>{
   else if(enteredPin.length < 4){ enteredPin += k; }
   renderPinDisplay();
   if(enteredPin.length === 4){
-    await loadUsers();
-    const u = users.find(x=>x.id===selectedWorkerId);
-    if(u && u.pin === enteredPin){
-      currentUser = u;
-      saveSession(u);
+    try{
+      const user = await authLoginCall({id: selectedWorkerId, pin: enteredPin});
+      try{ await withTimeout(loadUsers(), 5000); }catch(e){}
+      currentUser = users.find(x=>x.id===user.id) || user;
+      saveSession(currentUser);
       enterApp();
-    } else {
-      toast('Code PIN incorrect', true);
+    }catch(err){
+      toast(err.message || 'Code PIN incorrect', true);
       enteredPin = '';
       setTimeout(renderPinDisplay, 300);
     }
@@ -2133,6 +2183,7 @@ document.getElementById('btn-logout').addEventListener('click', ()=>{
   const sb = document.getElementById('share-next-bar'); if(sb) sb.remove();
   currentUser = null;
   clearSession();
+  try{ if(fbAuth) fbAuth.signOut(); }catch(e){}
   if(equipeTimer) clearInterval(equipeTimer);
   if(productsUnsub){ productsUnsub(); productsUnsub = null; }
   if(ordersUnsub){ ordersUnsub(); ordersUnsub = null; }
@@ -2252,7 +2303,7 @@ document.getElementById('btn-save-pass').addEventListener('click', async ()=>{
   await loadUsers();
   const u = users.find(x=>x.id===currentUser.id);
   if(!u) return;
-  u.password = obf(newPass);
+  u.password = await hashPassClient(newPass);
   await saveUsers();
   document.getElementById('edit-pass-form').style.display = 'none';
   toast('Mot de passe mis à jour');
@@ -4676,7 +4727,7 @@ document.getElementById('btn-add-admin').addEventListener('click', async ()=>{
   if(users.some(u=>u.role==='admin' && u.email===email)){
     toast('Cet email est déjà utilisé par un admin', true); return;
   }
-  users.push({id:'u'+Date.now(), role:'admin', name, email, password:obf(pass)});
+  users.push({id:'u'+Date.now(), role:'admin', name, email, password: await hashPassClient(pass)});
   await saveUsers();
   toast('Administrateur ajouté');
   document.getElementById('adm-name').value='';

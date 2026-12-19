@@ -21,6 +21,21 @@ const ZR = 'https://api.zrexpress.app/api/v1';
 const FS_PROJECT = 'aa-inventaire';
 const FS_KEY = 'AIzaSyAfMIEi1MynF82Jp1j1J1BFQM5w8182JTo';
 const FS = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/(default)/documents`;
+/* 🔐 Firestore : le relais lit / écrit avec le compte de service (FCM_SA), pas en anonyme.
+   Indispensable quand les règles Firestore n'acceptent plus que les utilisateurs connectés. */
+const rawFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if(url.startsWith('https://firestore.googleapis.com/') && FCM_SA){
+    const a = await saAccess('https://www.googleapis.com/auth/datastore').catch(() => null);
+    if(a){
+      const h = Object.assign({}, (init && init.headers) || {}, {Authorization: 'Bearer ' + a.token});
+      const r = await rawFetch(input, Object.assign({}, init || {}, {headers: h}));
+      if(r.status !== 401 && r.status !== 403) return r;
+    }
+  }
+  return rawFetch(input, init);
+};
 const TRACK_EVERY_MS = 30 * 60 * 1000;   // état des colis : toutes les 30 min
 const MAX_ATTEMPTS = 5;
 
@@ -569,13 +584,17 @@ async function wake(subs){
 /* 📱 APK Android : Firebase Cloud Messaging (le téléphone affiche lui-même la notification, même app fermée).
    Secret Cloudflare FCM_SA = fichier JSON du « compte de service » Firebase. */
 let FCM_SA = '', fcmTok = null;
-async function fcmAccess(){
+const saToks = {};
+async function fcmAccess(){ return saAccess('https://www.googleapis.com/auth/firebase.messaging'); }
+// 🔐 jeton OAuth du compte de service Firebase (FCM_SA) pour une « portée » (notifications, Firestore…)
+async function saAccess(scope){
   if(!FCM_SA) return null;
-  if(fcmTok && fcmTok.exp > Date.now() + 120000) return fcmTok;
+  const c = saToks[scope];
+  if(c && c.exp > Date.now() + 120000) return c;
   const sa = JSON.parse(FCM_SA);
   const now = Math.floor(Date.now() / 1000);
   const unsigned = b64uStr(JSON.stringify({alg: 'RS256', typ: 'JWT'})) + '.' + b64uStr(JSON.stringify({iss: sa.client_email,
-    scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600}));
+    scope, aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600}));
   const der = Uint8Array.from(atob(sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')), c => c.charCodeAt(0));
   const key = await crypto.subtle.importKey('pkcs8', der, {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'}, false, ['sign']);
   const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned));
@@ -583,7 +602,7 @@ async function fcmAccess(){
     body: 'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=' + unsigned + '.' + b64u(sig)});
   const j = await r.json().catch(() => ({}));
   if(!j.access_token) throw new Error('FCM auth : ' + (j.error_description || j.error || r.status));
-  return (fcmTok = {token: j.access_token, project: sa.project_id || FS_PROJECT, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000});
+  return (saToks[scope] = {token: j.access_token, project: sa.project_id || FS_PROJECT, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000});
 }
 let fcmLast = {at: '', ok: 0, fail: 0, error: ''};   // dernier envoi (pour /push/diag)
 async function fcmSaveDiag(){ try{ await fsSetDoc('meta/pushDiag', {at: fcmLast.at, ok: fcmLast.ok, fail: fcmLast.fail, error: fcmLast.error}); }catch(e){} }
@@ -736,6 +755,72 @@ async function dailyPhotosPush(force){
   if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', title: '📸 Photos du jour',
     body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
   return {sent: subs.length, phones: all.length, admins: [...admins], users: all.map(s => s.user || '(vide)'), last: fcmLast};
+}
+
+/* ---------- 🔐 Connexion : vérifiée ICI (pas dans le téléphone), puis jeton Firebase signé ---------- */
+const authFails = new Map();   // ip → {n, until}
+async function authUsers(){
+  const r = await fetch(`${FS}/users?pageSize=200&key=${FS_KEY}`);
+  if(!r.ok) throw new Error('users ' + r.status);
+  return ((await r.json()).documents || []).map(d => ({...fromFs({mapValue: {fields: d.fields || {}}}), _doc: d.name.split('/').pop()}));
+}
+const obfOld = s => btoa(unescape(encodeURIComponent(s)));
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function pbkdf2(pass, salt, iter){
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter}, k, 256));
+}
+async function hashPass(pass){
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return 'pbkdf2$10000$' + b64(salt) + '$' + b64(await pbkdf2(pass, salt, 10000));   // 10 000 tours : limite de calcul du relais gratuit
+}
+async function checkPass(stored, pass){
+  stored = String(stored || '');
+  if(stored.startsWith('pbkdf2$')){
+    const [, it, s, h] = stored.split('$');
+    const got = b64(await pbkdf2(pass, unb64(s), Math.min(Number(it) || 100000, 100000)));
+    return got === h;
+  }
+  return !!stored && stored === obfOld(pass);   // ancien format (à remplacer)
+}
+async function customToken(u){
+  const sa = JSON.parse(FCM_SA);
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = b64uStr(JSON.stringify({alg: 'RS256', typ: 'JWT'})) + '.' + b64uStr(JSON.stringify({iss: sa.client_email, sub: sa.client_email,
+    aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit', iat: now, exp: now + 3600,
+    uid: String(u.id), claims: {role: u.role, name: String(u.name || '')}}));
+  const der = Uint8Array.from(atob(sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, {name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256'}, false, ['sign']);
+  return unsigned + '.' + b64u(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned)));
+}
+async function authLogin(req){
+  if(!FCM_SA) return json({ok: false, error: 'FCM_SA manquant'}, 500);
+  const ip = req.headers.get('CF-Connecting-IP') || 'x';
+  const f = authFails.get(ip) || {n: 0, until: 0};
+  if(f.until > Date.now()) return json({ok: false, error: 'Trop d\'essais — réessayez dans ' + Math.ceil((f.until - Date.now()) / 60000) + ' min'}, 429);
+  const b = await req.json().catch(() => ({}));
+  const all = await authUsers();
+  let u = null;
+  if(b.email){
+    const c = all.find(x => x.role === 'admin' && String(x.email || '').toLowerCase() === String(b.email).trim().toLowerCase());
+    if(c && await checkPass(c.password, String(b.pass || ''))) u = c;
+    // ancien mot de passe en clair-déguisé → remplacé par une empreinte sûre
+    if(u && !String(u.password || '').startsWith('pbkdf2$')){
+      try{ const h = await hashPass(String(b.pass)); await fetch(`${FS}/users/${u._doc}?key=${FS_KEY}&updateMask.fieldPaths=password`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fields: {password: {stringValue: h}}})}); u.password = h; }catch(e){}
+    }
+  }else if(b.id && /^\d{4}$/.test(String(b.pin || ''))){
+    const c = all.find(x => x.role === 'worker' && x.id === b.id);
+    if(c && String(c.pin) === String(b.pin)) u = c;
+  }
+  if(!u){
+    f.n++; if(f.n >= 5){ f.until = Date.now() + 5 * 60000; f.n = 0; }
+    authFails.set(ip, f);
+    return json({ok: false, error: b.email ? 'Email ou mot de passe incorrect' : 'Code PIN incorrect'}, 401);
+  }
+  authFails.delete(ip);
+  const {password, pin, _doc, ...safe} = u;
+  return json({ok: true, token: await customToken(u), user: safe});
 }
 
 /* ---------- HTTP ---------- */
@@ -927,6 +1012,11 @@ export default {
       pushNowAt = Date.now(); ctx.waitUntil(pushTick().catch(() => {}));
       return json({ok: true});
     }
+    if(path === '/auth/people'){   // écran de connexion : noms des employés (sans code)
+      const all = await authUsers();
+      return json({ok: true, people: all.filter(u => u.role === 'worker').map(u => ({id: u.id, name: u.name})), hasAdmin: all.some(u => u.role === 'admin')});
+    }
+    if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
     if(path === '/push/diag'){   // 🔍 pourquoi les notifications n'arrivent pas app fermée ?
       const u = new URL(req.url), tok = u.searchParams.get('fcm') || '';
       const out = {fcmKey: !!FCM_SA, auth: '', subs: 0, thisPhone: null, last: null, cron: null};
