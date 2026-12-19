@@ -13,7 +13,11 @@ service cloud.firestore {
       allow read: if doc in ['settings', 'categories', 'packs', 'stockLight'] || signedIn();
       allow write: if signedIn();
     }
-    match /users/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /users/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin()
+        || (signedIn() && request.auth.uid == id && request.resource.data.role == resource.data.role);   // sa propre fiche
+    }
     match /{path=**}  { allow read, write: if signedIn(); }
   }
 }

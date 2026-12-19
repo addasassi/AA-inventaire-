@@ -1723,7 +1723,8 @@ async function saveUsers(){
   if(!FIREBASE_OK){ warnStorage(); return; }
   try{
     const batch = db.batch();
-    users.forEach(u=> batch.set(db.collection('users').doc(u.id), u));
+    // 🔐 un employé ne peut modifier que sa propre fiche (règles Firestore)
+    users.filter(u=> !currentUser || currentUser.role==='admin' || u.id===currentUser.id).forEach(u=> batch.set(db.collection('users').doc(u.id), u));
     await withTimeout(batch.commit(), 8000);
   }catch(e){ warnStorage(); }
 }
