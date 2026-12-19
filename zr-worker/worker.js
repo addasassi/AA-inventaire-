@@ -666,6 +666,42 @@ async function pushTick(){
   if(items.length) await pushNotify(items);
 }
 
+/* ---------- 📊 Résumé de la journée à 23:59 (heure d'Algérie), envoyé aux admins même app fermée ---------- */
+async function ordersSince(field, iso, fields){
+  const r = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({structuredQuery: {from: [{collectionId: 'orders'}],
+      where: {fieldFilter: {field: {fieldPath: field}, op: 'GREATER_THAN_OR_EQUAL', value: {stringValue: iso}}},
+      select: {fields: fields.map(f => ({fieldPath: f}))}, limit: 1000}})});
+  if(!r.ok) throw new Error('Firestore query ' + r.status);
+  return (await r.json()).filter(x => x.document).map(x => fromFs({mapValue: {fields: x.document.fields || {}}}));
+}
+async function dailySummary(force){
+  const now = new Date(Date.now() + 3600 * 1000);                 // Algérie = UTC+1 (pas d'heure d'été)
+  const day = now.toISOString().slice(0, 10);
+  const start = new Date(Date.parse(day + 'T00:00:00Z') - 3600 * 1000).toISOString();   // 00:00 en Algérie
+  if(!force){
+    const done = await fsGetDoc('meta/dailySum').catch(() => null);
+    if(done && done.day === day) return;
+    await fsSetDoc('meta/dailySum', {day, at: new Date().toISOString()});
+  }
+  const [made, fin, hand] = await Promise.all([
+    ordersSince('createdAt', start, ['total']),
+    ordersSince('zr.finalAt', start, ['zr']),
+    ordersSince('handDone', start, ['handDone'])]);
+  const ca = made.reduce((t, o) => t + (Number(o.total) || 0), 0);
+  const del = fin.filter(o => o.zr && o.zr.stage === 'delivered').length + hand.length;
+  const ret = fin.filter(o => o.zr && o.zr.stage === 'returned').length;
+  const fr = n => Math.round(n).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ');
+  const item = {id: 'sum-' + day, kind: 'summary', title: '📊 Résumé du jour',
+    body: `${made.length} commande${made.length > 1 ? 's' : ''} ajoutée${made.length > 1 ? 's' : ''} · ${fr(ca)} DA · ${del} livrée${del > 1 ? 's' : ''} · ${ret} retour${ret > 1 ? 's' : ''}`};
+  // seulement les téléphones des admins
+  const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
+  const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
+  const subs = (await pushSubs()).filter(s => admins.has(String(s.user || '')));
+  if(subs.length) await fcmSend(subs.filter(s => s.fcm), [item]);
+  return item;
+}
+
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type'};
@@ -865,6 +901,7 @@ export default {
       try{ const st = await fsGetDoc('meta/pushState'); out.cron = st && st.at || null; }catch(e){}
       return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
+    if(path === '/push/summary-test'){ return json(await dailySummary(true)); }   // aperçu du résumé (envoie aux admins)
     if(path === '/push/key'){ const k = await getPushKeys(); return json({key: k.pub}); }
     if(path === '/push/recent'){
       const q = (await fsGetDoc('meta/pushQueue')) || {};
@@ -1096,6 +1133,9 @@ Règles : n'invente rien ; une ville/commune citée (ex. "فالعلمة" = El E
     ctx.waitUntil((async () => {
       if(zrTurn && env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env); }catch(e){} }
       try{ await pushTick(); }catch(e){}
+      // 23:59 en Algérie = 22:59 UTC
+      const t = new Date(event.scheduledTime || Date.now());
+      if(t.getUTCHours() === 22 && t.getUTCMinutes() >= 59){ try{ await dailySummary(false); }catch(e){} }
     })());
   }
 };

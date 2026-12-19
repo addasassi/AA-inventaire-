@@ -762,7 +762,7 @@
   function init(){
     css();
     bindBlacklist('o-phone'); bindBlacklist('eo-phone');
-    setInterval(eveningSummary, 5 * 60 * 1000); setTimeout(eveningSummary, 20000);
+    // le résumé du jour est maintenant envoyé à 23:59 par le relais (notification même app fermée)
     setInterval(sponsorReminder, 5 * 60 * 1000); setTimeout(sponsorReminder, 15000);
     document.addEventListener('visibilitychange', () => { if(!document.hidden) setTimeout(sponsorReminder, 2000); });
     let last = '';
