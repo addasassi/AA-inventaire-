@@ -281,7 +281,8 @@
     if(!items.length) html += `<div class="zr-empty">Aucun bureau trouvé pour « ${esc(query)} »</div>`;
     groups.forEach(g=>{
       html += `<div class="zr-wil"><div class="zr-wil-h"><div class="zr-num">${String(g.n).padStart(2,'0')}</div><div class="zr-wn">${esc(g.w)}</div><div class="zr-wa">${esc(g.wa)}</div></div>`;
-      if(g.items.length > 1 && !query) html += `<button class="zr-img" data-n="${g.n}">📸 Image des ${g.items.length} bureaux de ${esc(g.w)}</button>`;
+      { const all = list.filter(b=> Number(b.n) === Number(g.n)).length;   // même pendant une recherche : tous les bureaux de la wilaya
+        if(all > 1) html += `<button class="zr-img" data-n="${g.n}">📸 Image des ${all} bureaux de ${esc(g.w)}</button>`; }
       g.items.forEach(b=>{
         const ph = [];
         phones(b.desk).forEach(p=> ph.push(`<a class="desk" href="${telHref(p)}"><span class="lbl">STOP DESK</span> ${esc(p)}</a>`));
