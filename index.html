@@ -234,6 +234,23 @@
   .add-plus{font-size:34px;font-weight:800;color:var(--mauve-dark);line-height:1;}
   .add-label{font-size:12.5px;font-weight:700;color:var(--mauve-dark);margin-top:4px;}
   .product.add-product{flex-direction:column;min-height:180px;gap:6px;}
+  /* ➕ cartes « Nouvelle catégorie » / « Ajouter un produit » : style moderne */
+  .cat-folder.add-folder,.product.add-product{position:relative;overflow:hidden;border:0;border-radius:22px;
+    background:linear-gradient(145deg,#f3e8ff 0%,#ffe4f3 100%);box-shadow:0 8px 22px -12px rgba(123,47,247,.45);
+    transition:transform .15s ease;}
+  .cat-folder.add-folder::before,.product.add-product::before{content:"";position:absolute;inset:0;border-radius:22px;padding:2px;
+    background:linear-gradient(135deg,#7b2ff7,#f107a3);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+    -webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none;}
+  .cat-folder.add-folder::after,.product.add-product::after{content:"";position:absolute;right:-30px;bottom:-30px;width:110px;height:110px;border-radius:50%;
+    background:radial-gradient(circle,rgba(241,7,163,.16),rgba(241,7,163,0) 70%);pointer-events:none;}
+  .cat-folder.add-folder:active,.product.add-product:active{transform:scale(.96);}
+  .add-folder .add-plus,.add-product .add-plus{width:58px;height:58px;margin:0 auto;border-radius:18px;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(135deg,#7b2ff7,#f107a3);color:#fff;font-size:34px;font-weight:700;line-height:1;
+    box-shadow:0 8px 18px -6px rgba(241,7,163,.6);}
+  .add-folder .add-label,.add-product .add-label{font-size:14px;font-weight:800;margin-top:12px;
+    background:linear-gradient(135deg,#7b2ff7,#d1088f);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  [data-theme=dark] .cat-folder.add-folder,[data-theme=dark] .product.add-product{background:linear-gradient(145deg,#2c1d3d 0%,#3a1a30 100%);}
+  [data-theme=dark] .add-folder .add-label,[data-theme=dark] .add-product .add-label{background:none;color:#f3c4e6;}
   .back-btn{background:none;border:none;color:var(--mauve-dark);font-weight:700;font-size:14px;
     cursor:pointer;padding:0;margin-bottom:14px;text-decoration:underline;}
   .cat-header-row{display:flex;align-items:center;justify-content:space-between;gap:10px;
