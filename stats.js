@@ -314,9 +314,8 @@
       return learned[c.wilayaCode + '|' + c.deliveryType] || learned[c.wilayaCode] || SP.retDefault;
     };
     const costOf = o => o.costTotal != null ? Number(o.costTotal) || 0 : (o.profit != null ? (Number(o.total) || 0) - Number(o.profit) : 0);
-    // 💰 même base que l'accueil : colis LIVRÉS / RETOURNÉS pendant la période (date de livraison, pas de création)
-    const finIn = o => { const f = Z(o).finalAt; const t = f ? Date.parse(f) : NaN; return t >= R.from.getTime() && t < R.to.getTime(); };
-    const delF = ALL.filter(o => isDelivered(o) && finIn(o)), retF = ALL.filter(o => isReturned(o) && finIn(o));
+    // 💰 même base que l'accueil : commandes AJOUTÉES pendant la période qui sont livrées / retournées
+    const delF = delivered, retF = returned;
     const pf = {sales: sum(delF, o => o.total), cost: sum(delF, costOf), deliv: sum(delF, deliveryFee), ret: sum(retF, returnFee), retEst, nDel: delF.length, nRet: retF.length};
     const fromK = dayKey(R.from), toK = dayKey(R.to - 1);
     pf.spDays = Object.entries(SP.days || {}).filter(([d, e]) => e && Number(e.eur) > 0 && d >= fromK && d <= toK).sort((a, b) => b[0].localeCompare(a[0]));
@@ -614,7 +613,7 @@
         <button onclick="zrSpSettings()">Enregistrer les réglages</button>
         <div class="st-hint" style="margin:8px 0 0">Livraison et retour : prix donnés par ZR pour chaque colis. Sinon tarif ZR de la wilaya (livraison) ou le prix ci-dessus (retour).</div>
       </details>
-    `, 'Colis livrés pendant la période (date de livraison), moins tous les frais — même calcul que l\'accueil.');
+    `, 'Commandes ajoutées pendant la période qui sont livrées, moins tous les frais — même calcul que l\'accueil.');
   }
   function vbars(arr, labels){
     const max = Math.max(...arr, 1);
@@ -762,7 +761,7 @@
     try{ if(typeof renderProfitStats === 'function') renderProfitStats(); }catch(e){}   // accueil : sponsor / dépenses arrivés
   }
 
-  /* ---------- 💰 Accueil : argent de ZR + bénéfice réel, sur les colis LIVRÉS / RETOURNÉS dans la période ----------
+  /* ---------- 💰 Accueil : argent de ZR + bénéfice réel, sur les commandes AJOUTÉES dans la période et livrées / retournées ----------
      total ZR = Σ (prix des livrées − livraison ZR) − Σ frais de retour
      bénéfice réel = total ZR − prix d'achat des livrées − sponsor − dépenses de la période */
   window.dashMoney = function(period){
@@ -774,7 +773,7 @@
     else if(period === 'month') from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const to = Date.now() + DAY;
     const ALL = allOrders().filter(o => !o.swap);
-    const fin = o => { const f = Z(o).finalAt; const t = f ? Date.parse(f) : NaN; return t >= from && t < to; };
+    const fin = o => { const t = Date.parse(o.createdAt); return t >= from && t < to; };   // commande AJOUTÉE dans la période
     const delivered = ALL.filter(o => isDelivered(o) && fin(o));
     const returned = ALL.filter(o => isReturned(o) && fin(o));
     const sum = (l, f) => l.reduce((t, o) => t + (Number(f(o)) || 0), 0);
