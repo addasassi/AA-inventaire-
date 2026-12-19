@@ -716,7 +716,7 @@ async function dailySummary(force){
 
 /* ---------- 📸 Photos du jour (heure d'Algérie) ---------- */
 const PHOTO_TIMES = ['06:00'];
-const PHOTO_TEST = {day: '2026-12-19', time: '03:50'};   // essai unique demandé par l'admin
+const PHOTO_TEST = {day: '2026-12-19', time: '04:10'};   // essai unique demandé par l'admin
 async function dailyPhotosPush(force){
   const now = new Date(Date.now() + 3600 * 1000);
   const day = now.toISOString().slice(0, 10), hm = now.toISOString().slice(11, 16);
