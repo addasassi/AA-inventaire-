@@ -184,6 +184,11 @@
 
   // au démarrage, après la connexion, et quand on active les notifications
   setTimeout(() => subscribe(false), 4000);
+  // téléphone enregistré avant la connexion (nom vide) : on le ré-enregistre avec le nom de l'utilisateur
+  setInterval(() => {
+    const u = (typeof currentUser !== 'undefined' && currentUser && currentUser.name) || '';
+    if(u && get('pushUser') !== u) subscribe(false);
+  }, 15000);
   document.addEventListener('visibilitychange', () => { if(!document.hidden) subscribe(false); });
   document.addEventListener('change', e => { if(e.target && e.target.id === 'notif-toggle' && e.target.checked) setTimeout(() => subscribe(true), 1500); }, true);
 })();
