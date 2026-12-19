@@ -1,6 +1,11 @@
 package com.aavetements.atelierstock;
 
 import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.database.Cursor;
+import com.getcapacitor.JSArray;
+import java.util.ArrayList;
+import java.util.List;
 import android.content.ContentValues;
 import android.net.Uri;
 import android.os.Build;
@@ -48,6 +53,42 @@ public class SaverPlugin extends Plugin {
                 JSObject r = new JSObject();
                 r.put("uri", uri.toString());
                 r.put("where", img || vid ? "gallery" : "downloads");
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        }).start();
+    }
+
+    /** 📸 Photos du jour : supprime les images enregistrées par l'app dans Images/Atelier Stock
+     *  (sauf les dossiers à garder, ex. « Bureaux ZR »). Seulement nos propres fichiers. */
+    @PluginMethod
+    public void cleanAtelier(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 29) { call.reject("android-trop-ancien"); return; }
+        final JSArray keepArr = call.getArray("keep");
+        new Thread(() -> {
+            try {
+                List<String> keep = new ArrayList<>();
+                if (keepArr != null) for (int i = 0; i < keepArr.length(); i++) keep.add(keepArr.getString(i));
+                ContentResolver cr = getContext().getContentResolver();
+                Uri col = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                String base = Environment.DIRECTORY_PICTURES + "/Atelier Stock";
+                String[] proj = {MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH};
+                String sel = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + " = ?";
+                String[] args = {base + "%", getContext().getPackageName()};
+                int n = 0;
+                try (Cursor c = cr.query(col, proj, sel, args, null)) {
+                    while (c != null && c.moveToNext()) {
+                        long id = c.getLong(0);
+                        String rp = c.getString(1) == null ? "" : c.getString(1);
+                        boolean skip = false;
+                        for (String k : keep) if (rp.contains("/Atelier Stock/" + k)) { skip = true; break; }
+                        if (skip) continue;
+                        try { n += cr.delete(ContentUris.withAppendedId(col, id), null, null); } catch (Exception ignored) { }
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("deleted", n);
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));

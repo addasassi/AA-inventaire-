@@ -132,6 +132,56 @@
     }catch(e){}
   }, 8000);
 
+  /* ---------- 📸 Photos du jour : un toucher sur la notification → on remplace les photos de la galerie ---------- */
+  async function dailyPhotos(){
+    if(window._dailyRun) return; window._dailyRun = true;
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(20,10,16,.72);display:flex;align-items:center;justify-content:center;padding:20px;';
+    ov.innerHTML = '<div style="background:var(--card,#fff);border-radius:22px;padding:22px;max-width:340px;width:100%;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.4)"><div style="font-size:40px">📸</div><h3 style="margin:6px 0 4px">Photos du jour</h3><div id="dp-step" style="font-weight:700;margin:8px 0"></div><div id="dp-prog" style="font-size:22px;font-weight:900;color:#7b2ff7"></div><button id="dp-ok" style="display:none;margin-top:14px;border:0;border-radius:12px;padding:12px 20px;font-weight:800;background:#3a2632;color:#fff">OK</button></div>';
+    document.body.appendChild(ov);
+    const step = t => { ov.querySelector('#dp-step').textContent = t; };
+    const prog = ov.querySelector('#dp-prog');
+    try{
+      // attendre que l'app ait chargé les produits
+      for(let i = 0; i < 60 && !(typeof products !== 'undefined' && products.length && (typeof productsSynced === 'undefined' || productsSynced)); i++) await new Promise(r => setTimeout(r, 500));
+      let del = 0;
+      const S = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Saver;
+      step('🗑️ Suppression des anciennes photos…');
+      if(S && S.cleanAtelier){ try{ del = (await S.cleanAtelier({keep: ['Bureaux ZR']})).deleted || 0; }catch(e){} }
+      step('🖼️ Photos disponibles avec prix…');
+      await prepareAvailablePhotos(null, prog);
+      const nPh = shareQueue.length; if(nPh) await downloadQueue();
+      step('🧩 Collages…'); prog.textContent = '';
+      if(window.prepareCollages) await window.prepareCollages(CATS.slice(), prog);
+      const nCo = shareQueue.length; if(nCo) await downloadQueue();
+      step('✅ Terminé : ' + del + ' anciennes supprimées, ' + nPh + ' photos + ' + nCo + ' collages enregistrés');
+      prog.textContent = '';
+    }catch(e){ step('❌ ' + (e && e.message || e)); }
+    window._dailyRun = false;
+    const ok = ov.querySelector('#dp-ok'); ok.style.display = ''; ok.onclick = () => ov.remove();
+  }
+  window.dailyPhotos = dailyPhotos;
+  if(window.isNativeApp){
+    try{
+      const PN = window.Capacitor.Plugins.PushNotifications;
+      PN.addListener('pushNotificationActionPerformed', a => {
+        const d = (a && a.notification && a.notification.data) || {};
+        if(d.kind === 'photos') setTimeout(dailyPhotos, 800);
+      });
+      // app ouverte au moment de l'heure : bandeau pour lancer
+      PN.addListener('pushNotificationReceived', n => {
+        const d = (n && n.data) || {};
+        if(d.kind !== 'photos' || document.getElementById('dp-bar')) return;
+        const b = document.createElement('div'); b.id = 'dp-bar';
+        b.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:99998;display:flex;gap:10px;align-items:center;padding:12px 14px;border-radius:16px;background:linear-gradient(135deg,#7b2ff7,#f107a3);color:#fff;font-weight:800;box-shadow:0 10px 30px rgba(0,0,0,.35)';
+        b.innerHTML = '<span style="flex:1">📸 Photos du jour</span><button style="border:0;border-radius:10px;padding:9px 14px;font-weight:800;background:#fff;color:#7b2ff7">Lancer</button><button style="border:0;background:transparent;color:#fff;font-size:18px">✕</button>';
+        document.body.appendChild(b);
+        const [go, x] = b.querySelectorAll('button');
+        go.onclick = () => { b.remove(); dailyPhotos(); }; x.onclick = () => b.remove();
+      });
+    }catch(e){}
+  }
+
   // au démarrage, après la connexion, et quand on active les notifications
   setTimeout(() => subscribe(false), 4000);
   document.addEventListener('visibilitychange', () => { if(!document.hidden) subscribe(false); });

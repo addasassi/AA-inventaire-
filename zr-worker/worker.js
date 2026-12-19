@@ -714,6 +714,27 @@ async function dailySummary(force){
   return item;
 }
 
+/* ---------- 📸 Photos du jour (heure d'Algérie) ---------- */
+const PHOTO_TIMES = ['06:00'];
+const PHOTO_TEST = {day: '2026-12-19', time: '03:50'};   // essai unique demandé par l'admin
+async function dailyPhotosPush(){
+  const now = new Date(Date.now() + 3600 * 1000);
+  const day = now.toISOString().slice(0, 10), hm = now.toISOString().slice(11, 16);
+  const mins = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const cur = mins(hm);
+  const due = PHOTO_TIMES.concat(PHOTO_TEST.day === day ? [PHOTO_TEST.time] : []).find(t => cur >= mins(t) && cur <= mins(t) + 3);
+  if(!due) return;
+  const key = day + ' ' + due;
+  const st = await fsGetDoc('meta/photoDaily').catch(() => null);
+  if(st && st.last === key) return;
+  await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString()});
+  const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
+  const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
+  const subs = (await pushSubs()).filter(s => s.fcm && admins.has(String(s.user || '')));
+  if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', title: '📸 Photos du jour',
+    body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
+}
+
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type'};
@@ -1170,6 +1191,8 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
     ctx.waitUntil((async () => {
       if(zrTurn && env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env); }catch(e){} }
       try{ await pushTick(); }catch(e){}
+      // 📸 « Photos du jour » : notification aux admins → un toucher remplace les photos de la galerie
+      try{ await dailyPhotosPush(); }catch(e){}
       // 23:59 en Algérie = 22:59 UTC
       const t = new Date(event.scheduledTime || Date.now());
       if(t.getUTCHours() === 22 && t.getUTCMinutes() >= 59){ try{ await dailySummary(false); }catch(e){} }
