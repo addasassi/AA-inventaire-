@@ -135,7 +135,7 @@
     if(!relay){ el.innerHTML = ''; return; }
     if(!z && o.swap){ el.innerHTML = ''; return; }   // 🔁 swap fait : part avec un autre colis, rien à envoyer
     if(!z){
-      el.innerHTML = `<div class="zr-box"><div class="zr-h">🚚 ZR Express</div><div class="zr-sub">${o.source === 'shopify' ? '🛍️ Commande du site ' + esc((o.shopify && o.shopify.name) || '') + ' — appelez la cliente pour confirmer (vérifiez la wilaya, la commune' + (o.customer && o.customer.deliveryType === 'stopdesk' ? ' et le bureau Stop desk' : '') + '), puis envoyez.' + (o.shopify && o.shopify.shipping ? '<br>Livraison payée sur le site : ' + Math.round(o.shopify.shipping) + ' DA · total site : ' + Math.round(o.shopify.total) + ' DA' : '') : 'Commande pas envoyée à ZR.'}</div>
+      el.innerHTML = `<div class="zr-box"><div class="zr-h"><span class="zr-mark">ZR</span> ZR Express</div><div class="zr-sub">${o.source === 'shopify' ? '🛍️ Commande du site ' + esc((o.shopify && o.shopify.name) || '') + ' — appelez la cliente pour confirmer (vérifiez la wilaya, la commune' + (o.customer && o.customer.deliveryType === 'stopdesk' ? ' et le bureau Stop desk' : '') + '), puis envoyez.' + (o.shopify && o.shopify.shipping ? '<br>Livraison payée sur le site : ' + Math.round(o.shopify.shipping) + ' DA · total site : ' + Math.round(o.shopify.total) + ' DA' : '') : 'Commande pas envoyée à ZR.'}</div>
         <button class="zr-btn" data-zr="send">Envoyer à ZR Express</button></div>`;
     }else{
       const i = info(o);
@@ -152,7 +152,7 @@
         btns.push('<button class="zr-btn ghost" data-zr="track">🔄 Actualiser</button>');
         btns.push('<button class="zr-btn ghost" data-zr="history">📜 Historique</button>');
       }
-      el.innerHTML = `<div class="zr-box"><div class="zr-h">🚚 ZR Express <span class="zr-badge" style="color:${i[2]};background:${i[3]}">${i[0]} ${esc(i[1])}</span></div>
+      el.innerHTML = `<div class="zr-box"><div class="zr-h"><span class="zr-mark">ZR</span> ZR Express <span class="zr-badge" style="color:${i[2]};background:${i[3]}">${i[0]} ${esc(i[1])}</span></div>
         ${sitBadge(o) ? '<div style="margin-top:8px">' + sitBadge(o) + '</div>' : ''}${tr}${hist}${err}<div class="zr-row">${btns.join('')}</div><div class="zr-hist" id="zr-hist"></div></div>`;
     }
     el.querySelectorAll('[data-zr]').forEach(b => b.onclick = () => action(b.dataset.zr, o, b));
@@ -281,7 +281,7 @@
     const m = document.createElement('div');
     m.id = 'zrSyncModal';
     m.innerHTML = `<div class="zm-card">
-      <h3>🚚 ZR Express</h3>
+      <h3><span class="zr-mark">ZR</span> ZR Express</h3>
       <div class="note">Les nouvelles commandes sont envoyées automatiquement à ZR Express. Les commandes reportées partent le jour prévu.</div>
       <label>Adresse du relais ZR (Cloudflare)</label>
       <input type="url" id="zm-url" placeholder="https://atelier-zr.xxxx.workers.dev">
@@ -324,7 +324,7 @@
     if(actions && !document.getElementById('dash-btn-zr')){
       const b = document.createElement('button');
       b.className = 'dash-action admin-only'; b.id = 'dash-btn-zr';
-      b.textContent = '🚚 ZR Express';
+      b.innerHTML = '<span class="zr-mark">ZR</span> ZR Express';
       b.style.gridColumn = '1 / -1';
       b.onclick = openModal;
       actions.appendChild(b);
@@ -747,6 +747,7 @@
   window.zrSelectBox = selectBox;
   const cssP = document.createElement('style');
   cssP.textContent = `
+    .zr-mark{display:inline-flex;align-items:center;justify-content:center;background:#FFCC00;color:#111;font-family:'Arial Black',Arial,sans-serif;font-weight:900;font-size:.8em;letter-spacing:.5px;line-height:1;padding:.32em .45em;border-radius:.4em;vertical-align:middle;margin-right:.25em;box-shadow:0 1px 3px rgba(0,0,0,.15);}
     .oc-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 2px 4px;}
     .oc-cut-btn{margin-left:auto;border:0;background:var(--card,#fff);color:var(--plum,#3a2632);border-radius:14px;padding:10px 14px;font:inherit;font-size:14px;font-weight:800;cursor:pointer;box-shadow:0 4px 14px -8px rgba(58,38,50,.5);}
     .oc-cut-btn + .oc-actions-btn{margin-left:0;}
