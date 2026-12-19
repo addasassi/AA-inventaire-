@@ -343,6 +343,7 @@
   .dash-card.dash-profit{border-color:var(--mauve);}
   .dash-card.dash-profit .dash-label{color:var(--mauve-dark);}
   .dash-card.dash-profit .dash-value{color:var(--plum);font-size:18px;}
+  .dash-card .dash-sub{font-size:11px;font-weight:600;color:var(--mauve-dark);margin-top:3px;}
   .stats-presets{display:flex;gap:6px;flex-wrap:wrap;}
   .top-product-row{display:flex;align-items:center;gap:10px;background:var(--card);
     border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin-bottom:8px;}
@@ -847,11 +848,11 @@
     </div>
     <div class="dash-grid admin-only" style="margin-top:10px;">
       <div class="dash-card dash-profit">
-        <div class="dash-ico ic-rev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5M18 9.5v5"/></svg></div><div class="dash-label">Chiffre d'affaires</div>
+        <div class="dash-ico ic-rev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5M18 9.5v5"/></svg></div><div class="dash-label">Total ZR (livrées)</div>
         <div class="dash-value" id="dash-revenue">0 DA</div>
       </div>
       <div class="dash-card dash-profit">
-        <div class="dash-ico ic-profit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg></div><div class="dash-label">Bénéfice</div>
+        <div class="dash-ico ic-profit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg></div><div class="dash-label">Bénéfice réel</div>
         <div class="dash-value" id="dash-profit">0 DA</div>
       </div>
     </div>
@@ -3261,6 +3262,15 @@ function renderTopProducts(){
   </div>`).join('');
 }
 function renderProfitStats(){
+  // 💰 argent reçu de ZR + bénéfice réel (colis livrés / retournés dans la période) — calcul dans stats.js
+  if(window.dashMoney){
+    const m = window.dashMoney(dashStatsPeriod);
+    const fmt = n => Math.round(n).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ') + ' DA';
+    const revEl = document.getElementById('dash-revenue'), profEl = document.getElementById('dash-profit');
+    if(revEl) revEl.innerHTML = fmt(m.zrNet) + `<div class="dash-sub">${m.nDel} livrée${m.nDel > 1 ? 's' : ''} · ${m.nRet} retour${m.nRet > 1 ? 's' : ''}</div>`;
+    if(profEl){ profEl.innerHTML = fmt(m.profit) + `<div class="dash-sub">${m.sp || m.ex ? 'sponsor + dépenses déduits' : 'après achat + frais ZR'}</div>`; profEl.style.color = m.profit < 0 ? 'var(--danger,#a4483f)' : ''; }
+    return;
+  }
   const periodOrders = ordersInPeriod(dashStatsPeriod);
   const revenue = periodOrders.reduce((s,o)=> s + (o.total||0), 0);
   const profit = periodOrders.reduce((s,o)=> s + (o.profit != null ? o.profit : (o.total||0)), 0);

@@ -756,7 +756,36 @@
   function maybeRender(){
     const v = document.getElementById('view-statistiques');
     if(v && v.classList.contains('active')){ clearTimeout(t); t = setTimeout(render, 400); }
+    try{ if(typeof renderProfitStats === 'function') renderProfitStats(); }catch(e){}   // accueil : sponsor / dépenses arrivés
   }
+
+  /* ---------- 💰 Accueil : argent de ZR + bénéfice réel, sur les colis LIVRÉS / RETOURNÉS dans la période ----------
+     total ZR = Σ (prix des livrées − livraison ZR) − Σ frais de retour
+     bénéfice réel = total ZR − prix d'achat des livrées − sponsor − dépenses de la période */
+  window.dashMoney = function(period){
+    subSponsor(); subExpenses();
+    const now = new Date();
+    let from = 0;
+    if(period === 'today') from = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    else if(period === 'week'){ const d = new Date(now.getTime() - 6 * DAY); from = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+    else if(period === 'month') from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const to = Date.now() + DAY;
+    const ALL = allOrders().filter(o => !o.swap);
+    const fin = o => { const f = Z(o).finalAt; const t = f ? Date.parse(f) : NaN; return t >= from && t < to; };
+    const delivered = ALL.filter(o => isDelivered(o) && fin(o));
+    const returned = ALL.filter(o => isReturned(o) && fin(o));
+    const sum = (l, f) => l.reduce((t, o) => t + (Number(f(o)) || 0), 0);
+    const learned = {};
+    ALL.forEach(o => { const rp = Number((o.zr || {}).returnPrice); if(rp > 0){ const c = custOf(o); learned[c.wilayaCode + '|' + c.deliveryType] = rp; if(!learned[c.wilayaCode]) learned[c.wilayaCode] = rp; } });
+    const returnFee = o => { const rp = Number((o.zr || {}).returnPrice); if(rp > 0) return rp; const c = custOf(o); return learned[c.wilayaCode + '|' + c.deliveryType] || learned[c.wilayaCode] || SP.retDefault; };
+    const costOf = o => o.costTotal != null ? Number(o.costTotal) || 0 : (o.profit != null ? (Number(o.total) || 0) - Number(o.profit) : 0);
+    const zrNet = sum(delivered, o => (Number(o.total) || 0) - deliveryFee(o)) - sum(returned, returnFee);
+    const fromK = from ? dayKey(from) : '0000', toK = dayKey(now);
+    const sp = Object.entries(SP.days || {}).filter(([d, e]) => e && Number(e.eur) > 0 && d >= fromK && d <= toK).reduce((t, [, e]) => t + spDa(e), 0);
+    const ex = Object.values(EX || {}).filter(e => e && Number(e.amount) > 0 && e.date >= fromK && e.date <= toK).reduce((t, e) => t + Number(e.amount), 0);
+    const profit = zrNet - sum(delivered, costOf) - sp - ex;
+    return {zrNet, profit, nDel: delivered.length, nRet: returned.length, sp, ex};
+  };
   window.renderStatsPage = function(){ render(); if(!bkInfo) loadBackup(); };
   window.statsOnData = maybeRender;
   function init(){
