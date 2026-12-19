@@ -1524,12 +1524,13 @@ function dlIconSvg(){
 function slugForFilename(s){
   return (s||'photo').toString().trim().replace(/[^\w\-]+/g,'_').replace(/_+/g,'_').slice(0,40) || 'photo';
 }
-function downloadDataUrl(dataUrl, filename){
+function downloadDataUrl(dataUrl, filename, folder){
   if(!dataUrl) return;
   try{
     const a = document.createElement('a');
     a.href = dataUrl;
     a.download = filename || ('photo_'+Date.now()+'.jpg');
+    if(folder) a.dataset.folder = folder;   // APK : Images/Atelier Stock/<dossier>
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1538,7 +1539,7 @@ function downloadDataUrl(dataUrl, filename){
 async function downloadProductImage(id){
   const p = products.find(x=>x.id===id);
   if(!p || !p.img) return;
-  downloadDataUrl(await fullImg(p), 'produit-'+slugForFilename(p.code || p.name)+'.jpg');
+  downloadDataUrl(await fullImg(p), 'produit-'+slugForFilename(p.code || p.name)+'.jpg', p.cat);
 }
 function downloadCurrentProductImage(){
   if(currentProductModalId) downloadProductImage(currentProductModalId);
@@ -1560,15 +1561,15 @@ function downloadFrontImage(id){
   const v = vitrineView(p);
   if(v.frontIdx < 0) return downloadProductImage(id);
   const c = p.colors[v.frontIdx];
-  fullImg(c).then(src=> downloadDataUrl(src, 'couleur-'+slugForFilename(p.name)+'-'+(c.code || (v.frontIdx+1))+'.jpg'));
+  fullImg(c).then(src=> downloadDataUrl(src, 'couleur-'+slugForFilename(p.name)+'-'+(c.code || (v.frontIdx+1))+'.jpg', p.cat));
 }
 function downloadColorImage(index){
   const p = products.find(x=>x.id===currentColorsProductId);
   if(!p || !p.colors || !p.colors[index] || !p.colors[index].img) return;
   const c = p.colors[index];
-  fullImg(c).then(src=> downloadDataUrl(src, 'couleur-'+slugForFilename(p.name)+'-'+(c.code || (index+1))+'.jpg'));
+  fullImg(c).then(src=> downloadDataUrl(src, 'couleur-'+slugForFilename(p.name)+'-'+(c.code || (index+1))+'.jpg', p.cat));
 }
-async function downloadImagesAsZip(images, btn){
+async function downloadImagesAsZip(images, btn, folder){
   // Téléchargement groupé: chaque photo est enregistrée séparément (pas de zip)
   if(!images || images.length === 0){ alert('Aucune photo à télécharger.'); return; }
   const old = btn ? btn.textContent : '';
@@ -1580,7 +1581,7 @@ async function downloadImagesAsZip(images, btn){
       if(im.obj) im.dataUrl = await fullImg(im.obj);
     }
   }finally{ if(btn){ btn.textContent = old; btn.disabled = false; } }
-  images.forEach((im, idx)=> setTimeout(()=> downloadDataUrl(im.dataUrl, im.name), idx*400));
+  images.forEach((im, idx)=> setTimeout(()=> downloadDataUrl(im.dataUrl, im.name, folder || (im.obj && im.obj.cat) || ''), idx*400));
 }
 function obf(s){ return btoa(unescape(encodeURIComponent(s))); }
 
@@ -4284,15 +4285,16 @@ function showShareNext(){
   document.getElementById('share-gal').onclick = ()=> downloadQueue();
   document.getElementById('share-zip').onclick = ()=> downloadZip();
 }
-function saveBlob(blob, name){
+function saveBlob(blob, name, folder){
   const u = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = u; a.download = name;
+  if(folder) a.dataset.folder = folder;   // APK : Images/Atelier Stock/<dossier>
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(u), 30000);
 }
 async function downloadQueue(){
   const files = shareQueue.slice(); shareQueue = []; showShareNext();
-  for(const f of files){ saveBlob(f, f.name); await new Promise(r=>setTimeout(r, 350)); }
+  for(const f of files){ saveBlob(f, f.name, /^collage-/i.test(f.name) ? 'Collages' : (f.catName || '')); await new Promise(r=>setTimeout(r, 350)); }
   toast('✅ ' + files.length + ' photos enregistrées — dans Messenger : 📷 Galerie → choisissez-les toutes', false);
 }
 /* ZIP simple (sans compression : les JPEG sont déjà compressés), noms en UTF-8 */
@@ -4369,7 +4371,7 @@ document.getElementById('btn-download-cat-photos').addEventListener('click', asy
     name: 'produit-'+slugForFilename(p.code || p.name)+'.jpg',
     dataUrl: p.img, obj: p
   }));
-  await downloadImagesAsZip(images, document.getElementById('btn-download-cat-photos'));
+  await downloadImagesAsZip(images, document.getElementById('btn-download-cat-photos'), currentStockFilterType ? '' : cat);
 });
 document.getElementById('btn-download-color-photos').addEventListener('click', async ()=>{
   const p = products.find(x=>x.id===currentColorsProductId);
@@ -4381,7 +4383,7 @@ document.getElementById('btn-download-color-photos').addEventListener('click', a
     if(c.img && (Number(c.qty)||0) > 0 && !seen.has(c.img)){ seen.add(c.img); images.push({name: 'couleur-'+slugForFilename(p.name)+'-'+(c.code || (i+1))+'.jpg', dataUrl: c.img, obj: c}); }
   });
   if(!images.length){ toast('Aucune photo en stock pour ce produit', true); return; }
-  await downloadImagesAsZip(images);
+  await downloadImagesAsZip(images, null, p.cat);
 });
 
 /* ---------- Scanner ---------- */

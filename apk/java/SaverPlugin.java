@@ -22,6 +22,8 @@ public class SaverPlugin extends Plugin {
         final String data = call.getString("data", "");
         final String name = call.getString("name", "fichier");
         final String mime = call.getString("mime", "application/octet-stream");
+        // sous-dossier (catégorie, Collages) : caractères interdits retirés
+        final String folder = call.getString("folder", "").replaceAll("[\\\\/:*?\"<>|]+", " ").trim();
         if (Build.VERSION.SDK_INT < 29) { call.reject("android-trop-ancien"); return; }
         new Thread(() -> {
             try {
@@ -32,7 +34,7 @@ public class SaverPlugin extends Plugin {
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 String dir = img ? Environment.DIRECTORY_PICTURES : vid ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS;
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, dir + "/Atelier Stock");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, dir + "/Atelier Stock" + (folder.isEmpty() ? "" : "/" + folder));
                 v.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 Uri col = img ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                         : vid ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)

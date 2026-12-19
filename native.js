@@ -157,17 +157,18 @@
     'application/pdf': 'pdf', 'text/csv': 'csv', 'application/json': 'json', 'application/zip': 'zip', 'text/plain': 'txt'};
   const MIME = Object.fromEntries(Object.entries(EXT).map(([m, e]) => [e, m]));
   let saved = 0, savedWhere = '', savedTimer = null;
-  function savedToast(where){
-    saved++; savedWhere = where;
+  let savedFolder = '';
+  function savedToast(where, folder){
+    saved++; savedWhere = where; savedFolder = folder || '';
     clearTimeout(savedTimer);
     savedTimer = setTimeout(() => {
-      const msg = '✅ ' + (saved > 1 ? saved + ' fichiers enregistrés' : 'Enregistré') + (savedWhere === 'gallery' ? ' dans la Galerie' : ' dans Téléchargements');
+      const msg = '✅ ' + (saved > 1 ? saved + ' fichiers enregistrés' : 'Enregistré') + (savedWhere === 'gallery' ? ' dans la Galerie' + (savedFolder ? ' (dossier ' + savedFolder + ')' : '') : ' dans Téléchargements');
       if(typeof window.toast === 'function') window.toast(msg); else localNotify('Atelier Stock', {body: msg, tag: 'saved'});
       saved = 0;
     }, 600);
   }
   // téléchargement direct (Galerie / Téléchargements) ; sinon, menu « Partager »
-  async function saveUrl(url, name){
+  async function saveUrl(url, name, folder){
     try{
       let blob;
       try{ blob = await (await fetch(url)).blob(); }
@@ -176,7 +177,7 @@
       const mime = blob.type || MIME[String(ext).toLowerCase()] || 'application/octet-stream';
       if(!ext && EXT[mime]) n += '.' + EXT[mime];
       if(P.Saver){
-        try{ const r = await P.Saver.save({data: await b64(blob), name: n, mime}); savedToast(r && r.where); return; }catch(e){}
+        try{ const r = await P.Saver.save({data: await b64(blob), name: n, mime, folder: folder || ''}); savedToast(r && r.where, folder); return; }catch(e){}
       }
       await shareFiles([new File([blob], n, {type: mime})], n);
     }catch(e){ if(!/cancel/i.test(String(e && e.message))) alert('Fichier non enregistré : ' + (e && e.message || e)); }
@@ -187,10 +188,10 @@
   const isFileLink = a => a && a.hasAttribute && a.hasAttribute('download') && /^(blob:|data:|https?:)/.test(a.href || '');
   document.addEventListener('click', e => {
     const a = e.target && e.target.closest && e.target.closest('a');
-    if(isFileLink(a)){ e.preventDefault(); e.stopPropagation(); saveUrl(a.href, a.getAttribute('download') || 'fichier'); }
+    if(isFileLink(a)){ e.preventDefault(); e.stopPropagation(); saveUrl(a.href, a.getAttribute('download') || 'fichier', a.dataset.folder); }
   }, true);
   const aClick = HTMLAnchorElement.prototype.click;
-  HTMLAnchorElement.prototype.click = function(){ if(isFileLink(this)){ saveUrl(this.href, this.getAttribute('download') || 'fichier'); return; } return aClick.call(this); };
+  HTMLAnchorElement.prototype.click = function(){ if(isFileLink(this)){ saveUrl(this.href, this.getAttribute('download') || 'fichier', this.dataset.folder); return; } return aClick.call(this); };
   if(P.Share){
     navigator.canShare = d => !!d && (!!d.files || !!d.text || !!d.url || !!d.title);
     navigator.share = async d => {
