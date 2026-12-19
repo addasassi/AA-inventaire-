@@ -103,6 +103,7 @@
       const files = [];
       const stamp = new Date().toISOString().slice(5, 16).replace(/[-T:]/g, '');
       const total = groups.reduce((t, g) => t + Math.ceil(g.list.length / PER), 0);
+      if(window.prefetchFull) window.prefetchFull(groups.flatMap(g => g.list.map(x => x.obj)), 4);
       let done = 0;
       for(const grp of groups){
         // 9 modèles par image ; le reste passe sur l'image suivante

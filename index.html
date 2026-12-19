@@ -1576,6 +1576,7 @@ async function downloadImagesAsZip(images, btn, folder){
   if(btn) btn.disabled = true;
   try{
     let i = 0;
+    prefetchFull(images.map(im=> im.obj), 4);
     for(const im of images){
       i++; if(btn) btn.textContent = '⏳ ' + i + '/' + images.length;
       if(im.obj) im.dataUrl = await fullImg(im.obj);
@@ -1756,17 +1757,55 @@ function imgFnv(s){
 }
 function hasPhotoRef(o){ return !!(o && o.imgId && o.img && o.imgTh && imgFnv(o.img) === o.imgTh); }
 const photoCache = new Map();
+/* Photo en grand : 1) mémoire  2) copie gardée sur le téléphone  3) Internet (lecture HTTP simple,
+   plus fiable que le canal temps réel sur réseau mobile)  4) repli : la miniature */
+const photoInflight = new Map();
+let photoStore = null;
+function photoStoreOpen(){
+  if(!photoStore) photoStore = ('caches' in window ? caches.open('atelier-photos-v1') : Promise.reject()).catch(()=> null);
+  return photoStore;
+}
+async function fetchPhotoRest(id){
+  const ctl = new AbortController(); const t = setTimeout(()=> ctl.abort(), 30000);
+  try{
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/photos/${encodeURIComponent(id)}?key=${firebaseConfig.apiKey}&mask.fieldPaths=d`;
+    const r = await fetch(url, {signal: ctl.signal, cache: 'no-store'});
+    if(!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    return (j.fields && j.fields.d && j.fields.d.stringValue) || '';
+  }finally{ clearTimeout(t); }
+}
 async function fullImg(o){
   if(!o || !o.img) return '';
   if(!hasPhotoRef(o)) return o.img;
-  if(photoCache.has(o.imgId)) return photoCache.get(o.imgId);
-  try{
-    const d = await withTimeout(db.collection('photos').doc(o.imgId).get(), 25000);
-    const v = d.exists && d.data().d;
-    if(v){ photoCache.set(o.imgId, v); return v; }
-  }catch(e){}
-  return o.img;   // repli : la miniature
+  const id = o.imgId;
+  if(photoCache.has(id)) return photoCache.get(id);
+  if(photoInflight.has(id)) return photoInflight.get(id);
+  const job = (async ()=>{
+    const store = await photoStoreOpen();
+    const key = '/photo/' + id;
+    try{ if(store){ const h = await store.match(key); if(h){ const v = await h.text(); if(v){ photoCache.set(id, v); return v; } } } }catch(e){}
+    let v = '';
+    try{ v = await fetchPhotoRest(id); }catch(e){}
+    if(!v){ try{ const d = await withTimeout(db.collection('photos').doc(id).get(), 25000); v = (d.exists && d.data().d) || ''; }catch(e){} }
+    if(v){
+      photoCache.set(id, v);
+      try{ if(store) await store.put(key, new Response(v, {headers: {'Content-Type': 'text/plain'}})); }catch(e){}
+      return v;
+    }
+    return o.img;   // repli : la miniature
+  })();
+  photoInflight.set(id, job);
+  try{ return await job; } finally { photoInflight.delete(id); }
 }
+// télécharge plusieurs photos EN MÊME TEMPS (4 à la fois) pour aller plus vite
+function prefetchFull(objs, n){
+  const list = objs.filter(o=> o && hasPhotoRef(o) && !photoCache.has(o.imgId));
+  let i = 0;
+  const worker = async ()=>{ while(i < list.length){ const o = list[i++]; try{ await fullImg(o); }catch(e){} } };
+  for(let k = 0; k < (n || 4); k++) worker();
+}
+window.prefetchFull = prefetchFull;
 window.fullImg = fullImg;
 window.imgFnv = imgFnv;
 window.hasPhotoRef = hasPhotoRef;
@@ -4346,6 +4385,7 @@ async function prepareAvailablePhotos(cat, btn, withOut){
     const stamp = new Date().toISOString().slice(5,16).replace(/[-T:]/g,'');
     const count = {};
     let done = 0;
+    prefetchFull(list.map(x=> x.obj), 4);
     for(const x of list){
       btn.textContent = '⏳ ' + (++done) + '/' + list.length;
       count[x.cat] = (count[x.cat]||0) + 1;
