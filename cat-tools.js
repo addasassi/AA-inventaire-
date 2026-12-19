@@ -10,7 +10,7 @@
     {id: 'btn-share-available', cls: 'qa-photos', ico: '📸', title: 'Photos', sub: 'Dispo avec prix'},
     {id: 'btn-collage-cat', cls: 'qa-collage', ico: '🧩', title: 'Collage', sub: 'Numéroté + prix'},
     {id: 'btn-download-cat-photos', cls: 'qa-packs', ico: '⬇️', title: 'Télécharger', sub: 'Toutes les photos'},
-    {id: 'btn-print-cat-barcodes', cls: 'qa-out', ico: '🖨️', title: 'Codes-barres', sub: 'Imprimer'}
+    {id: 'btn-print-cat-barcodes', cls: 'qa-out', ico: '🖨️', title: 'Code-barre', sub: 'Imprimer'}
   ];
   const st = document.createElement('style');
   st.textContent = `
@@ -18,9 +18,14 @@
   #catProducts .cat-header-row > .btn-primary, #catProducts .cat-header-row > .btn-secondary{display:none !important;}
   #btn-back-cats{display:inline-flex;align-items:center;gap:6px;background:var(--card,#fff);border:1px solid var(--line,#ddd);border-radius:999px;
     padding:9px 16px;font-weight:800;font-size:14px;color:var(--plum,#3a2632);text-decoration:none;margin:0 0 14px;box-shadow:0 2px 8px rgba(0,0,0,.06);}
-  .ct-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 16px;}
-  .ct-grid .qa-tile{min-height:100px;}
-  .ct-grid .qa-tile .qa-sub{min-height:15px;}
+  .ct-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:0 0 16px;}
+  .ct-grid .qa-tile{min-height:0;padding:10px 4px 9px;border-radius:16px;align-items:center;text-align:center;gap:0;}
+  .ct-grid .qa-tile::before{display:none;}
+  .ct-grid .qa-tile::after{width:50px;height:50px;right:-18px;bottom:-18px;}
+  .ct-grid .qa-ico{width:36px;height:36px;border-radius:12px;font-size:19px;margin:0 0 6px;}
+  .ct-grid .qa-title{font-size:11.5px;line-height:1.15;letter-spacing:0;white-space:nowrap;}
+  .ct-grid .qa-sub{display:none;font-size:10px;margin-top:2px;white-space:nowrap;}
+  .ct-grid .qa-tile.busy .qa-sub{display:block;}
   #catProductsTitle{font-size:20px;font-weight:800;}`;
   document.head.appendChild(st);
 
@@ -40,7 +45,9 @@
       const sub = b.querySelector('.qa-sub'), label = orig.textContent;
       new MutationObserver(()=>{
         const now = orig.textContent.trim();
-        sub.textContent = (now === label.trim() || !now) ? t.sub : now.replace(/^[^\p{L}\p{N}⏳]+/u, '');
+        const idle = now === label.trim() || !now;
+        sub.textContent = idle ? t.sub : now.replace(/^[^\p{L}\p{N}⏳]+/u, '').slice(0, 14);
+        b.classList.toggle('busy', !idle);
         b.disabled = !!orig.disabled; b.style.opacity = orig.disabled ? '.8' : '';
       }).observe(orig, {childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['disabled']});
       // ordre fixe des tuiles
