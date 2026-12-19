@@ -1568,10 +1568,18 @@ function downloadColorImage(index){
   const c = p.colors[index];
   fullImg(c).then(src=> downloadDataUrl(src, 'couleur-'+slugForFilename(p.name)+'-'+(c.code || (index+1))+'.jpg'));
 }
-async function downloadImagesAsZip(images){
+async function downloadImagesAsZip(images, btn){
   // Téléchargement groupé: chaque photo est enregistrée séparément (pas de zip)
   if(!images || images.length === 0){ alert('Aucune photo à télécharger.'); return; }
-  for(const im of images){ if(im.obj) im.dataUrl = await fullImg(im.obj); }
+  const old = btn ? btn.textContent : '';
+  if(btn) btn.disabled = true;
+  try{
+    let i = 0;
+    for(const im of images){
+      i++; if(btn) btn.textContent = '⏳ ' + i + '/' + images.length;
+      if(im.obj) im.dataUrl = await fullImg(im.obj);
+    }
+  }finally{ if(btn){ btn.textContent = old; btn.disabled = false; } }
   images.forEach((im, idx)=> setTimeout(()=> downloadDataUrl(im.dataUrl, im.name), idx*400));
 }
 function obf(s){ return btoa(unescape(encodeURIComponent(s))); }
@@ -4335,7 +4343,9 @@ async function prepareAvailablePhotos(cat, btn, withOut){
     const files = [];
     const stamp = new Date().toISOString().slice(5,16).replace(/[-T:]/g,'');
     const count = {};
+    let done = 0;
     for(const x of list){
+      btn.textContent = '⏳ ' + (++done) + '/' + list.length;
       count[x.cat] = (count[x.cat]||0) + 1;
       try{ const f = await priceImageFile(await fullImg(x.obj), x.price, x.cat + '-' + stamp + '-' + String(count[x.cat]).padStart(2,'0')); f.catName = x.cat; files.push(f); }catch(e){}
     }
@@ -4359,7 +4369,7 @@ document.getElementById('btn-download-cat-photos').addEventListener('click', asy
     name: 'produit-'+slugForFilename(p.code || p.name)+'.jpg',
     dataUrl: p.img, obj: p
   }));
-  await downloadImagesAsZip(images);
+  await downloadImagesAsZip(images, document.getElementById('btn-download-cat-photos'));
 });
 document.getElementById('btn-download-color-photos').addEventListener('click', async ()=>{
   const p = products.find(x=>x.id===currentColorsProductId);

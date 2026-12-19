@@ -102,12 +102,14 @@
     try{
       const files = [];
       const stamp = new Date().toISOString().slice(5, 16).replace(/[-T:]/g, '');
+      const total = groups.reduce((t, g) => t + Math.ceil(g.list.length / PER), 0);
+      let done = 0;
       for(const grp of groups){
         // 9 modèles par image ; le reste passe sur l'image suivante
         const pages = Math.ceil(grp.list.length / PER);
         const per = PER;
         for(let pg = 0; pg < pages; pg++){
-          btn.textContent = '⏳ ' + grp.cat + ' ' + (pg + 1) + '/' + pages + '...';
+          btn.textContent = '⏳ ' + (++done) + '/' + total;
           const part = grp.list.slice(pg * per, pg * per + per);
           try{
             const blob = await makeCollage(grp.cat, part, pg * per + 1, pg + 1, pages);
