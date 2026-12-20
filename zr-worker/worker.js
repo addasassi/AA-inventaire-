@@ -23,7 +23,11 @@ const FS_KEY = 'AIzaSyAfMIEi1MynF82Jp1j1J1BFQM5w8182JTo';
 const FS = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/(default)/documents`;
 /* 🔐 Firestore : le relais lit / écrit avec le compte de service (FCM_SA), pas en anonyme.
    Indispensable quand les règles Firestore n'acceptent plus que les utilisateurs connectés. */
-const rawFetch = globalThis.fetch.bind(globalThis);
+const realFetch = globalThis.fetch.bind(globalThis);
+/* 📊 Cloudflare (offre gratuite) : 50 appels réseau maximum par passage du cron. Au-delà, TOUS les appels
+   échouent en silence (suivi ZR + notifications). On les compte pour s'arrêter avant la limite. */
+let subreq = 0;
+const rawFetch = (input, init) => { subreq++; return realFetch(input, init); };
 globalThis.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : (input && input.url) || '';
   if(url.startsWith('https://firestore.googleapis.com/') && FCM_SA){
@@ -505,22 +509,54 @@ async function trackOrder(env, o){
   return nz;
 }
 
-async function cron(env){
+async function cron(env, fresh, budget){
   const today = new Date(Date.now() + 3600 * 1000).toISOString().slice(0, 10);   // heure d'Algérie
-  const list = await activeOrders();
-  for(const o of list){
-    const z = o.zr || {};
+  // toutes les 10 min : liste complète (1 requête) ; les autres minutes : la file d'attente restante (lecture légère)
+  let list;
+  if(fresh) list = await activeOrders();
+  else{
+    const q = await fsGetDoc('meta/zrQueue').catch(() => null);
+    const ids = q && q.ids ? JSON.parse(q.ids) : [];
+    if(!ids.length) return;
+    list = await ordersByIds(ids.slice(0, 15));
+    const rest = ids.slice(15);
+    await fsSetDoc('meta/zrQueue', {ids: JSON.stringify(rest), at: new Date().toISOString()}).catch(() => {});
+  }
+  const now = Date.now();
+  const dueOf = z => now - (z.lastCheck || 0) > (z.stage === 'delivered' ? 6 * 3600 * 1000
+      : (z.stage === 'out_for_delivery' || z.situation) ? 10 * 60 * 1000 : TRACK_EVERY_MS);
+  const todo = list.filter(o => { const z = o.zr || {}; return !z.parcelId || dueOf(z); });
+  // les plus urgents d'abord : jamais vérifiés / vérifiés il y a le plus longtemps
+  todo.sort((a, b) => ((a.zr || {}).lastCheck || 0) - ((b.zr || {}).lastCheck || 0));
+  let i = 0;
+  for(; i < todo.length; i++){
+    if(subreq >= budget) break;   // on garde de la place pour envoyer les notifications
+    const o = todo[i], z = o.zr || {};
     try{
       if(!z.parcelId){
         const due = !z.sendAfter || z.sendAfter <= today;
-        const old = Date.now() - Date.parse(z.updatedAt || o.createdAt || 0) > 2 * 60 * 1000;
+        const old = now - Date.parse(z.updatedAt || o.createdAt || 0) > 2 * 60 * 1000;
         if(due && old) await sendOrder(env, o.id, false);
-      }else if(Date.now() - (z.lastCheck || 0) > (z.stage === 'delivered' ? 6 * 3600 * 1000
-          : (z.stage === 'out_for_delivery' || z.situation) ? 10 * 60 * 1000 : TRACK_EVERY_MS)){
-        await trackOrder(env, o);
-      }
+      }else await trackOrder(env, o);
     }catch(e){ /* on réessaiera au prochain passage */ }
   }
+  // ce qui n'a pas pu être fait : traité les minutes suivantes (avant, c'était perdu → pas de notification)
+  if(fresh){
+    const rest = todo.slice(i).filter(o => (o.zr || {}).parcelId).map(o => o.id);
+    await fsSetDoc('meta/zrQueue', {ids: JSON.stringify(rest), at: new Date().toISOString()}).catch(() => {});
+  }
+}
+async function ordersByIds(ids){
+  const base = FS.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
+  const r = await fetch(`${FS}:batchGet?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({documents: ids.map(id => base + '/orders/' + encodeURIComponent(id)), mask: {fieldPaths: FIELDS}})});
+  if(!r.ok) throw new Error('Firestore batchGet ' + r.status);
+  const rows = await r.json();
+  return rows.filter(x => x.found).map(x => {
+    const o = fromFs({mapValue: {fields: x.found.fields || {}}});
+    o.id = x.found.name.split('/').pop(); o._updateTime = x.found.updateTime;
+    return o;
+  }).filter(o => o.zr && o.zr.active);
 }
 
 
@@ -1293,7 +1329,10 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
       if(path === '/track'){
         const o = await getOrder(id);
         if(!o) return json({ok: false, error: 'Commande introuvable'}, 404);
-        return json({ok: true, zr: await trackOrder(env, o)});
+        const nz = await trackOrder(env, o);
+        // 🔔 « Ne répond pas / Annulée » trouvé en actualisant depuis l'app : prévenir tout de suite les autres téléphones
+        if(pushNrp.length){ const it = pushNrp; pushNrp = []; ctx.waitUntil(pushNotify(it).catch(() => {})); }
+        return json({ok: true, zr: nz});
       }
       if(path === '/history'){   // historique du colis (états + situations), du plus récent au plus ancien
         const o = await getOrder(id);
@@ -1385,9 +1424,13 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
   async scheduled(event, env, ctx){
     if(env.FCM_SA) FCM_SA = env.FCM_SA;
     // chaque minute : notifications push ; toutes les 10 minutes : suivi ZR (comme avant)
-    const zrTurn = new Date(event.scheduledTime || Date.now()).getUTCMinutes() % 10 === 0;
+    const st = new Date(event.scheduledTime || Date.now());
+    const zrTurn = st.getUTCMinutes() % 10 === 0;
+    const summary = st.getUTCHours() === 22 && st.getUTCMinutes() >= 59;
+    subreq = 0;
     ctx.waitUntil((async () => {
-      if(zrTurn && env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env); }catch(e){} }
+      // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
+      if(env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env, zrTurn, summary ? 12 : 26); }catch(e){} }
       try{ await pushTick(); }catch(e){}
       // 📸 « Photos du jour » : notification aux admins → un toucher remplace les photos de la galerie
       try{ await dailyPhotosPush(); }catch(e){}
