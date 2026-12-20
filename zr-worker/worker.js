@@ -782,7 +782,6 @@ async function dailyPhotosPush(force){
   const key = force ? day + ' test-' + hm : day + ' ' + due;
   const st = await fsGetDoc('meta/photoDaily').catch(() => null);
   if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
-  await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString()});
   const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
   const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
   const all = (await pushSubs()).filter(s => s.fcm);
@@ -790,6 +789,8 @@ async function dailyPhotosPush(force){
   if(!subs.length) subs = all.filter(s => !s.user);   // téléphone enregistré avant la connexion : nom vide
   if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', title: '📸 Photos du jour',
     body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
+  // marquée « envoyée » seulement si au moins un téléphone l'a reçue → sinon on réessaie la minute suivante (jusqu'à 06:03)
+  if(subs.length && fcmLast.ok > 0) await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString()});
   return {sent: subs.length, phones: all.length, admins: [...admins], users: all.map(s => s.user || '(vide)'), last: fcmLast};
 }
 
@@ -1429,11 +1430,11 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
     const summary = st.getUTCHours() === 22 && st.getUTCMinutes() >= 59;
     subreq = 0;
     ctx.waitUntil((async () => {
-      // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
-      if(env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env, zrTurn, summary ? 12 : 26); }catch(e){} }
-      try{ await pushTick(); }catch(e){}
-      // 📸 « Photos du jour » : notification aux admins → un toucher remplace les photos de la galerie
+      // 📸 « Photos du jour » EN PREMIER (avant, le suivi ZR de 6:00 épuisait la limite et elle ne partait jamais)
       try{ await dailyPhotosPush(); }catch(e){}
+      // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
+      if(env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); }catch(e){} }
+      try{ await pushTick(); }catch(e){}
       // 23:59 en Algérie = 22:59 UTC
       const t = new Date(event.scheduledTime || Date.now());
       if(t.getUTCHours() === 22 && t.getUTCMinutes() >= 59){ try{ await dailySummary(false); }catch(e){} }
