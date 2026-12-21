@@ -487,8 +487,8 @@ async function trackOrder(env, o){
   const stateKey = strip((p.state && (p.state.name || p.state.description)) || '').toLowerCase();
   const paid = !!z.paid || (stage === 'delivered' && /encaiss|recouvert|paye|virement/.test(stateKey));
   const finalAt = final ? (z.finalAt || nowIso) : '';
-  const nrpM = String(sit || '').match(/r[eé]pond\s+pas\D*(\d+)/i);
-  const nrp = Math.max(Number(z.nrp) || 0, nrpM ? Number(nrpM[1]) : (/r[eé]pond pas/i.test(sit || '') ? 1 : 0));
+  const nrpM = String(sit || '').match(/r[eé]ponds?\s+pas\D*(\d+)/i);   // ZR écrit « Ne réponds pas 2 »
+  const nrp = Math.max(Number(z.nrp) || 0, nrpM ? Number(nrpM[1]) : (/r[eé]ponds? pas/i.test(sit || '') ? 1 : 0));
   // un colis livré reste suivi (lentement) jusqu'à l'encaissement, 30 jours maximum
   const keep = stage === 'delivered' && !paid && Date.now() - Date.parse(finalAt) < 30 * 86400000;
   const nz = {...z, tracking: p.trackingNumber || z.tracking,
