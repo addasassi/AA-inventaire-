@@ -794,13 +794,17 @@ async function dailyPhotosPush(force){
   return {sent: subs.length, phones: all.length, admins: [...admins], users: all.map(s => s.user || '(vide)'), last: fcmLast};
 }
 
-/* 📣 « Sponsor d'hier » : rappel aux admins même app fermée, à 00:30 puis chaque heure (xx:30) jusqu'à 12:30,
+/* 📣 « Sponsor du jour » : rappel aux admins même app fermée, à 23:59 puis chaque heure (xx:59) jusqu'à 12:59,
    tant que le montant de la veille n'est pas saisi (meta/sponsor.days). Avant, seul l'app ouverte le rappelait. */
 async function sponsorPush(force){
   const now = new Date(Date.now() + 3600 * 1000);   // heure d'Algérie
-  const h = now.getUTCHours(), mi = now.getUTCMinutes();
-  if(!force && (h > 12 || mi < 30 || mi > 33)) return {skip: 'pas l\'heure'};
-  const day = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+  // créneau xx:59 (réessai jusqu'à xx+1:02 si l'envoi a échoué)
+  const slot = new Date(now.getTime() - (now.getUTCMinutes() <= 2 ? 3 * 60000 : 0));
+  const h = slot.getUTCHours(), mi = now.getUTCMinutes();
+  if(!force && (!(mi === 59 || mi <= 2) || (h > 12 && h !== 23))) return {skip: 'pas l\'heure'};
+  // à 23:59 : la journée qui se termine ; après minuit : la veille
+  const tonight = h === 23;
+  const day = new Date(slot.getTime() - (tonight ? 0 : 86400000)).toISOString().slice(0, 10);
   const sp = await fsGetDoc('meta/sponsor').catch(() => null);
   if(sp && sp.days && sp.days[day]) return {skip: 'déjà saisi', day};
   const key = day + ' ' + h;
@@ -811,8 +815,8 @@ async function sponsorPush(force){
   const all = (await pushSubs()).filter(s => s.fcm);
   let subs = all.filter(s => admins.has(String(s.user || '')));
   if(!subs.length) subs = all.filter(s => !s.user);
-  if(subs.length) await fcmSend(subs, [{id: 'sp-' + day, kind: 'sponsor', title: '📣 Sponsor d\'hier',
-    body: 'Écris combien tu as dépensé en sponsor hier (' + day.slice(8, 10) + '/' + day.slice(5, 7) + ')'}]);
+  if(subs.length) await fcmSend(subs, [{id: 'sp-' + day, kind: 'sponsor', title: tonight ? '📣 Sponsor d\'aujourd\'hui' : '📣 Sponsor d\'hier',
+    body: 'Écris combien tu as dépensé en sponsor ' + (tonight ? 'aujourd\'hui' : 'hier') + ' (' + day.slice(8, 10) + '/' + day.slice(5, 7) + ')'}]);
   if(subs.length && fcmLast.ok > 0) await fsSetDoc('meta/sponsorPush', {last: key, at: new Date().toISOString()});
   return {sent: subs.length, day, last: fcmLast};
 }
