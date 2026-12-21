@@ -821,6 +821,33 @@ async function sponsorPush(force){
   return {sent: subs.length, day, last: fcmLast};
 }
 
+/* 📦 « Commandes à envoyer » : commandes reportées arrivées à échéance (aujourd'hui → 2 jours de retard),
+   pas encore créées chez ZR. Envoyé à 9:00 (réessai jusqu'à 9:03), même app fermée. Avant : seulement app ouverte. */
+async function deferredPush(force){
+  const now = new Date(Date.now() + 3600 * 1000);
+  const h = now.getUTCHours(), mi = now.getUTCMinutes();
+  if(!force && !(h === 9 && mi <= 3)) return {skip: 'pas l\'heure'};
+  const today = now.toISOString().slice(0, 10);
+  const st = await fsGetDoc('meta/deferredPush').catch(() => null);
+  if(!force && st && st.last === today) return {skip: 'déjà envoyée'};
+  const r = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({structuredQuery: {from: [{collectionId: 'orders'}],
+      where: {fieldFilter: {field: {fieldPath: 'deferred'}, op: 'EQUAL', value: {booleanValue: true}}},
+      select: {fields: FIELDS.map(f => ({fieldPath: f}))}, limit: 300}})});
+  if(!r.ok) throw new Error('Firestore query ' + r.status);
+  const t0 = Date.parse(today + 'T00:00:00Z');
+  const due = (await r.json()).filter(x => x.document).map(x => fromFs({mapValue: {fields: x.document.fields || {}}}))
+    .filter(o => o.deferredDate && !(o.zr && o.zr.parcelId))
+    .filter(o => { const late = Math.round((t0 - Date.parse(String(o.deferredDate).slice(0, 10) + 'T00:00:00Z')) / 86400000); return late >= 0 && late <= 2; });
+  if(!due.length){ await fsSetDoc('meta/deferredPush', {last: today, at: new Date().toISOString()}); return {sent: 0}; }
+  const names = due.slice(0, 3).map(o => (o.customer && o.customer.name) || 'Client').join(', ') + (due.length > 3 ? '…' : '');
+  const pl = due.length > 1;
+  await pushNotify([{id: 'def-' + today, kind: 'deferred', title: '📦 Commandes à envoyer',
+    body: due.length + ' commande' + (pl ? 's' : '') + ' reportée' + (pl ? 's' : '') + ' arrive' + (pl ? 'nt' : '') + ' à échéance : ' + names}]);
+  if(fcmLast.ok > 0) await fsSetDoc('meta/deferredPush', {last: today, at: new Date().toISOString()});
+  return {sent: due.length, last: fcmLast};
+}
+
 /* ---------- 🔐 Connexion : vérifiée ICI (pas dans le téléphone), puis jeton Firebase signé ---------- */
 const authFails = new Map();   // ip → {n, until}
 async function authUsers(){
@@ -1196,6 +1223,7 @@ export default {
       return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
     if(path === '/push/summary-test'){ return json(await dailySummary(true)); }   // aperçu du résumé (envoie aux admins)
+    if(path === '/push/deferred-now'){ return json(await deferredPush(true)); }
     if(path === '/push/sponsor-now'){ return json(await sponsorPush(true)); }   // 📣 essai immédiat
     if(path === '/push/photos-now'){ return json(await dailyPhotosPush(true)); }   // 📸 essai immédiat (ouvrir le lien)
     if(path === '/push/key'){ const k = await getPushKeys(); return json({key: k.pub}); }
@@ -1461,6 +1489,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
       // 📸 « Photos du jour » EN PREMIER (avant, le suivi ZR de 6:00 épuisait la limite et elle ne partait jamais)
       try{ await dailyPhotosPush(); }catch(e){}
       try{ await sponsorPush(); }catch(e){}
+      try{ await deferredPush(); }catch(e){}
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
       if(env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); }catch(e){} }
       try{ await pushTick(); }catch(e){}

@@ -2651,6 +2651,7 @@ function updateDeferredBadge(){
 }
 async function checkDeferredNotification(){
   if(!notifPrefEnabled()) return;
+  if(window.pushOn) return;   // le relais l'envoie à 9:00 (même app fermée) → pas de doublon
   const due = orders.filter(isOrderInBadgeWindow);
   if(due.length === 0) return;
   const today = getTodayIsoDate();
