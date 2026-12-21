@@ -1216,6 +1216,12 @@ export default {
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
     if(path === '/meta/webhook') return metaWebhook(req, env, ctx);
     if(path === '/meta/status') return json(await metaStatus(env));
+    if(path === '/push/zrstat'){   // 🔍 colis suivis par le relais (statuts) — lecture seule
+      const l = await activeOrders(false), h = {};
+      l.forEach(o => { const z = o.zr || {}; const k = (z.status || '-') + ' / ' + (z.stage || '-') + (z.parcelId ? '' : ' (pas envoyé)'); h[k] = (h[k] || 0) + 1; });
+      const ago = l.filter(o => (o.zr || {}).parcelId && !['delivered', 'returned', 'cancelled'].includes((o.zr || {}).stage)).map(o => Math.round((Date.now() - ((o.zr || {}).lastCheck || 0)) / 60000)).sort((a, b) => b - a);
+      return json({total: l.length, h, enRouteMinutesDepuisVerif: ago.slice(0, 40)});
+    }
     if(path === '/push/diag'){   // 🔍 pourquoi les notifications n'arrivent pas app fermée ?
       const u = new URL(req.url), tok = u.searchParams.get('fcm') || '';
       const out = {fcmKey: !!FCM_SA, auth: '', subs: 0, thisPhone: null, last: null, cron: null};
