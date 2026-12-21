@@ -649,9 +649,19 @@ async function saAccess(scope){
   return (saToks[scope] = {token: j.access_token, project: sa.project_id || FS_PROJECT, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000});
 }
 let fcmLast = {at: '', ok: 0, fail: 0, error: ''};   // dernier envoi (pour /push/diag)
-async function fcmSaveDiag(){ try{ await fsSetDoc('meta/pushDiag', {at: fcmLast.at, ok: fcmLast.ok, fail: fcmLast.fail, error: fcmLast.error}); }catch(e){} }
+let fcmItems = '';
+async function fcmSaveDiag(){
+  try{ await fsSetDoc('meta/pushDiag', {at: fcmLast.at, ok: fcmLast.ok, fail: fcmLast.fail, error: fcmLast.error}); }catch(e){}
+  // 🔍 historique des 30 derniers envois (quoi, quand, reçu par FCM ou non) → /push/diag
+  try{
+    const h = await fsGetDoc('meta/pushLog'); let list = []; try{ list = JSON.parse((h && h.list) || '[]'); }catch(e){}
+    list.unshift({at: fcmLast.at, what: fcmItems, ok: fcmLast.ok, fail: fcmLast.fail, err: fcmLast.error});
+    await fsSetDoc('meta/pushLog', {list: JSON.stringify(list.slice(0, 30))});
+  }catch(e){}
+}
 async function fcmSend(subs, items){
   if(!subs.length || !items.length) return;
+  fcmItems = items.map(x => String(x.title || '') + ' : ' + String(x.body || '').slice(0, 40)).join(' | ').slice(0, 300);
   let authErr = '';
   const a = await fcmAccess().catch(e => { authErr = String(e && e.message || e); return null; });
   fcmLast = {at: new Date().toISOString(), ok: 0, fail: 0, error: FCM_SA ? authErr : 'FCM_SA manquant'};
@@ -1231,6 +1241,7 @@ export default {
         if(tok){ out.thisPhone = all.some(x => x.fcm === tok); } }catch(e){}
       try{ out.last = await fsGetDoc('meta/pushDiag'); }catch(e){}
       try{ const st = await fsGetDoc('meta/pushState'); out.cron = st && st.at || null; }catch(e){}
+      try{ const h = await fsGetDoc('meta/pushLog'); out.sends = JSON.parse((h && h.list) || '[]'); }catch(e){}
       try{ const r = await fetch(`${FS}/cronLog?pageSize=60&key=${FS_KEY}`); const j = await r.json();
         out.runs = (j.documents || []).map(d => { try{ return JSON.parse(d.fields.log.stringValue); }catch(e){ return null; } }).filter(Boolean)
           .sort((a, b) => a.at < b.at ? 1 : -1).filter(x => u.searchParams.get('all') || Object.values(x.steps).some(v => !v.ok || (v.r && !/pas l.heure|déjà/.test(v.r) && v.r !== '""'))).slice(0, 25);

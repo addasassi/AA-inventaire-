@@ -168,6 +168,12 @@
         const d = (a && a.notification && a.notification.data) || {};
         if(d.kind === 'photos') setTimeout(dailyPhotos, 800);
       });
+      // 📱 Android n'affiche PAS une notification qui arrive quand l'app est ouverte → on l'affiche nous-mêmes
+      PN.addListener('pushNotificationReceived', n => {
+        const d = (n && n.data) || {};
+        if(d.kind === 'photos' || d.kind === 'test') return;
+        try{ new Notification(n.title || 'Atelier Stock', {body: n.body || '', tag: (n.id || d.id || '') + ''}); }catch(e){}
+      });
       // app ouverte au moment de l'heure : bandeau pour lancer
       PN.addListener('pushNotificationReceived', n => {
         const d = (n && n.data) || {};
