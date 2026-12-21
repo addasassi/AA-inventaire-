@@ -172,11 +172,16 @@ async function saveZr(id, zr, updateTime){
   if(!r.ok) return null;
   return (await r.json()).updateTime;
 }
-async function activeOrders(){
+/* inTransit = true : seulement les colis pas encore finis (en route / à envoyer). Avant, la liste « active » comptait aussi
+   les colis livrés pas encore encaissés (30 jours) : au-delà de 300, des colis EN ROUTE n'étaient jamais suivis
+   par le relais → « Ne répond pas / Annulée » vus seulement en ouvrant l'app. */
+async function activeOrders(inTransit){
   const r = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({structuredQuery: {
       from: [{collectionId: 'orders'}],
-      where: {fieldFilter: {field: {fieldPath: 'zr.active'}, op: 'EQUAL', value: {booleanValue: true}}},
+      where: inTransit
+        ? {fieldFilter: {field: {fieldPath: 'zr.status'}, op: 'IN', value: {arrayValue: {values: ['queued', 'sending', 'sent', 'error'].map(v => ({stringValue: v}))}}}}
+        : {fieldFilter: {field: {fieldPath: 'zr.active'}, op: 'EQUAL', value: {booleanValue: true}}},
       select: {fields: FIELDS.map(f => ({fieldPath: f}))},
       limit: 300
     }})});
@@ -509,11 +514,13 @@ async function trackOrder(env, o){
   return nz;
 }
 
+let cronStat = {};
 async function cron(env, fresh, budget){
   const today = new Date(Date.now() + 3600 * 1000).toISOString().slice(0, 10);   // heure d'Algérie
   // toutes les 10 min : liste complète (1 requête) ; les autres minutes : la file d'attente restante (lecture légère)
   let list;
-  if(fresh) list = await activeOrders();
+  // toutes les 10 min : colis en route ; une fois par heure : aussi les livrés pas encore encaissés
+  if(fresh) list = await activeOrders(new Date().getUTCMinutes() !== 0);
   else{
     const q = await fsGetDoc('meta/zrQueue').catch(() => null);
     const ids = q && q.ids ? JSON.parse(q.ids) : [];
@@ -528,6 +535,7 @@ async function cron(env, fresh, budget){
   const todo = list.filter(o => { const z = o.zr || {}; return !z.parcelId || dueOf(z); });
   // les plus urgents d'abord : jamais vérifiés / vérifiés il y a le plus longtemps
   todo.sort((a, b) => ((a.zr || {}).lastCheck || 0) - ((b.zr || {}).lastCheck || 0));
+  cronStat = {list: list.length, due: todo.length};
   let i = 0;
   for(; i < todo.length; i++){
     if(subreq >= budget) break;   // on garde de la place pour envoyer les notifications
@@ -1499,7 +1507,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
       await step('sponsor', () => sponsorPush());
       await step('deferred', () => deferredPush());
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
-      if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length}; });
+      if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; cronStat = {}; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length, ...cronStat}; });
       await step('push', async () => { const n = pushNrp.length; await pushTick(); return {nrp: n, fcm: fcmLast}; });
       // 23:59 en Algérie = 22:59 UTC
       if(summary) await step('summary', () => dailySummary(false));
