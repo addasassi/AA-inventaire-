@@ -531,6 +531,33 @@
   .colors-header h3{font-size:17px;color:var(--plum);margin:0;}
   .colors-body{padding:20px;}
   .colors-body .cm-sub{font-size:14px;font-weight:700;color:var(--mauve-dark);margin-bottom:14px;}
+  /* ✨ page des couleurs : haut de page style moderne */
+  .colors-header{background:linear-gradient(135deg,#3a2632 0%,#7a4a63 100%);border-bottom:0;padding:16px 18px;
+    border-radius:0 0 24px 24px;box-shadow:0 10px 24px -14px rgba(58,38,50,.8);}
+  .colors-header button#cm-back{background:rgba(255,255,255,.16);color:#fff;border-radius:12px;padding:8px 12px;font-size:13.5px;
+    backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);}
+  .colors-header h3{color:#fff;font-size:19px;font-weight:800;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .colors-body .cm-sub{display:inline-block;font-size:13px;font-weight:800;color:#fff;margin-bottom:14px;padding:6px 14px;border-radius:999px;
+    background:linear-gradient(135deg,#7b2ff7,#f107a3);box-shadow:0 6px 14px -8px rgba(241,7,163,.7);}
+  .cm-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;}
+  .cm-actions .btn-secondary{margin:0;width:100%;border:0;border-radius:18px;padding:14px 10px;font-size:13.5px;font-weight:800;color:#fff;
+    display:flex;flex-direction:column;align-items:center;gap:4px;line-height:1.2;position:relative;overflow:hidden;}
+  .cm-actions .btn-secondary .cm-ic{width:36px;height:36px;border-radius:12px;background:rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;font-size:19px;}
+  .cm-actions .btn-secondary::after{content:"";position:absolute;right:-26px;top:-30px;width:80px;height:80px;border-radius:50%;background:rgba(255,255,255,.13);}
+  #btn-print-color-barcodes{background:linear-gradient(135deg,#3a2632,#6b4152);box-shadow:0 8px 18px -10px rgba(58,38,50,.8);}
+  #btn-download-color-photos{background:linear-gradient(135deg,#11998e,#2ecc71);box-shadow:0 8px 18px -10px rgba(17,153,142,.8);}
+  .cm-actions .btn-secondary:active{transform:scale(.97);}
+  .cm-vitrine{display:flex;gap:12px;align-items:center;background:var(--card);border:0;border-radius:20px;padding:12px;margin-bottom:12px;
+    width:100%;overflow:hidden;box-shadow:0 8px 22px -14px rgba(58,38,50,.45);position:relative;}
+  .cm-vitrine::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:4px;border-radius:0 4px 4px 0;background:linear-gradient(#7b2ff7,#f107a3);}
+  .cm-vitrine img{width:60px;height:60px;border-radius:14px;object-fit:cover;flex-shrink:0;margin-left:4px;}
+  .cm-vitrine .cm-vt{font-size:12px;font-weight:800;color:var(--mauve-dark);margin-bottom:6px;}
+  .cm-vitrine .manual-row input{border:0;background:var(--cream);border-radius:12px;padding:10px 12px;font-size:14px;min-width:0;}
+  .cm-vitrine .manual-row button{border:0;border-radius:12px;padding:0 14px;font-weight:800;color:#fff;background:linear-gradient(135deg,#3a2632,#6b4152);}
+  .cm-vitrine .manual-row button.cm-ai{background:linear-gradient(135deg,#7b2ff7,#f107a3);}
+  .cm-ai-all{width:100%;margin-bottom:14px;border:0;border-radius:16px;padding:13px;font-size:14px;font-weight:800;color:#fff;
+    background:linear-gradient(135deg,#7b2ff7 0%,#f107a3 100%);box-shadow:0 10px 22px -12px rgba(241,7,163,.75);}
+  .cm-ai-all:active{transform:scale(.98);}
   #colorViewModal{position:fixed;inset:0;background:rgba(0,0,0,0.92);display:none;align-items:center;
     justify-content:center;z-index:300;padding:16px;}
   #colorViewModal.show{display:flex;}
@@ -1345,9 +1372,9 @@
   </header>
   <div class="colors-body">
     <div class="cm-sub">الألوان المتوفرة</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-      <button class="btn-secondary" id="btn-print-color-barcodes" style="margin:0;width:auto;flex:1 1 150px;">🖨️ Imprimer les codes-barres</button>
-      <button class="btn-secondary" id="btn-download-color-photos" style="margin:0;width:auto;flex:1 1 150px;">⬇️ Télécharger les photos</button>
+    <div class="cm-actions">
+      <button class="btn-secondary" id="btn-print-color-barcodes"><span class="cm-ic">🖨️</span>Imprimer les codes-barres</button>
+      <button class="btn-secondary" id="btn-download-color-photos"><span class="cm-ic">⬇️</span>Télécharger les photos</button>
     </div>
     <div id="cm-grid"></div>
   </div>
@@ -3635,18 +3662,18 @@ function renderColorsGrid(){
   }
   let html = '';
   if(isAdmin && !isOrderContext){
-    html += `<div style="display:flex;gap:10px;align-items:center;background:var(--cream);border:1px solid var(--line);border-radius:14px;padding:10px;margin-bottom:12px;box-sizing:border-box;width:100%;overflow:hidden;">
-      <img src="${p.img || placeholderImg()}" style="width:56px;height:56px;border-radius:10px;object-fit:cover;flex-shrink:0;">
+    html += `<div class="cm-vitrine">
+      <img src="${p.img || placeholderImg()}">
       <div style="flex:1;min-width:0;">
-        <div style="font-size:12px;font-weight:700;color:var(--mauve-dark);margin-bottom:4px;">Couleur de la photo de vitrine</div>
+        <div class="cm-vt">📸 Couleur de la photo de vitrine</div>
         <div class="manual-row name-row">
           <input type="text" id="color-name-main" value="${escapeHtml(p.colorName||'')}" placeholder="ex : فوشيا">
-          <button onclick="aiNameColor(-1)" title="Nommer avec l'IA">✨</button>
+          <button class="cm-ai" onclick="aiNameColor(-1)" title="Nommer avec l'IA">✨</button>
           <button onclick="setColorName(-1)">OK</button>
         </div>
       </div>
     </div>
-    <button class="full" style="width:100%;margin-bottom:12px;" onclick="aiNameAllColors()">✨ Nommer toutes les couleurs sans nom (IA)</button>`;
+    <button class="cm-ai-all" onclick="aiNameAllColors()">✨ Nommer toutes les couleurs sans nom (IA)</button>`;
   }
   html += '<div class="grid-wrap">';
   if(vitrineView(p).vitrineOut){
