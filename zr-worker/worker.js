@@ -1216,6 +1216,11 @@ export default {
         if(tok){ out.thisPhone = all.some(x => x.fcm === tok); } }catch(e){}
       try{ out.last = await fsGetDoc('meta/pushDiag'); }catch(e){}
       try{ const st = await fsGetDoc('meta/pushState'); out.cron = st && st.at || null; }catch(e){}
+      try{ const r = await fetch(`${FS}/cronLog?pageSize=60&key=${FS_KEY}`); const j = await r.json();
+        out.runs = (j.documents || []).map(d => { try{ return JSON.parse(d.fields.log.stringValue); }catch(e){ return null; } }).filter(Boolean)
+          .sort((a, b) => a.at < b.at ? 1 : -1).filter(x => u.searchParams.get('all') || Object.values(x.steps).some(v => !v.ok || (v.r && !/pas l.heure|déjà/.test(v.r) && v.r !== '""'))).slice(0, 25);
+        out.lastRun = ((j.documents || []).map(d => { try{ return JSON.parse(d.fields.log.stringValue); }catch(e){ return null; } }).filter(Boolean).sort((a, b) => a.at < b.at ? 1 : -1)[0]) || null;
+      }catch(e){ out.runs = String(e); }
       return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
     if(path === '/push/summary-test'){ return json(await dailySummary(true)); }   // aperçu du résumé (envoie aux admins)
@@ -1481,17 +1486,27 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
     const zrTurn = st.getUTCMinutes() % 10 === 0;
     const summary = st.getUTCHours() === 22 && st.getUTCMinutes() >= 59;
     subreq = 0;
+    // 🔍 journal de chaque passage (cronLog/mMM, 60 dernières minutes) : visible dans /push/diag
+    const log = {at: new Date().toISOString(), steps: {}};
+    const step = async (name, fn) => {
+      const a = subreq, t0 = Date.now();
+      try{ const r = await fn(); log.steps[name] = {ok: 1, n: subreq - a, ms: Date.now() - t0, r: r === undefined ? '' : JSON.stringify(r).slice(0, 300)}; }
+      catch(e){ log.steps[name] = {ok: 0, n: subreq - a, ms: Date.now() - t0, err: String(e && e.message || e).slice(0, 300)}; }
+    };
     ctx.waitUntil((async () => {
       // 📸 « Photos du jour » EN PREMIER (avant, le suivi ZR de 6:00 épuisait la limite et elle ne partait jamais)
-      try{ await dailyPhotosPush(); }catch(e){}
-      try{ await sponsorPush(); }catch(e){}
-      try{ await deferredPush(); }catch(e){}
+      await step('photos', () => dailyPhotosPush());
+      await step('sponsor', () => sponsorPush());
+      await step('deferred', () => deferredPush());
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
-      if(env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); }catch(e){} }
-      try{ await pushTick(); }catch(e){}
+      if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length}; });
+      await step('push', async () => { const n = pushNrp.length; await pushTick(); return {nrp: n, fcm: fcmLast}; });
       // 23:59 en Algérie = 22:59 UTC
-      const t = new Date(event.scheduledTime || Date.now());
-      if(t.getUTCHours() === 22 && t.getUTCMinutes() >= 59){ try{ await dailySummary(false); }catch(e){} }
+      if(summary) await step('summary', () => dailySummary(false));
+      log.subreq = subreq;
+      try{ await realFetch(`${FS}/cronLog/m${String(st.getUTCMinutes()).padStart(2, '0')}?key=${FS_KEY}`, {method: 'PATCH',
+        headers: {'Content-Type': 'application/json', ...(saToks['https://www.googleapis.com/auth/datastore'] ? {Authorization: 'Bearer ' + saToks['https://www.googleapis.com/auth/datastore'].token} : {})},
+        body: JSON.stringify({fields: {log: {stringValue: JSON.stringify(log)}}})}); }catch(e){}
     })());
   }
 };
