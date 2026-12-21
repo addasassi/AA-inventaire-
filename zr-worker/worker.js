@@ -1220,7 +1220,8 @@ export default {
       const l = await activeOrders(false), h = {};
       l.forEach(o => { const z = o.zr || {}; const k = (z.status || '-') + ' / ' + (z.stage || '-') + (z.parcelId ? '' : ' (pas envoyé)'); h[k] = (h[k] || 0) + 1; });
       const ago = l.filter(o => (o.zr || {}).parcelId && !['delivered', 'returned', 'cancelled'].includes((o.zr || {}).stage)).map(o => Math.round((Date.now() - ((o.zr || {}).lastCheck || 0)) / 60000)).sort((a, b) => b - a);
-      return json({total: l.length, h, enRouteMinutesDepuisVerif: ago.slice(0, 40)});
+      const det = l.filter(o => (o.zr || {}).situation).map(o => ({c: ((o.customer || {}).name || '').slice(0, 12), sit: o.zr.situation, at: o.zr.situationAt, check: new Date(o.zr.lastCheck || 0).toISOString(), nrp: o.zr.nrp}));
+      return json({total: l.length, h, enRouteMinutesDepuisVerif: ago.slice(0, 40), det});
     }
     if(path === '/push/diag'){   // 🔍 pourquoi les notifications n'arrivent pas app fermée ?
       const u = new URL(req.url), tok = u.searchParams.get('fcm') || '';
