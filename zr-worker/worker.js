@@ -1226,6 +1226,10 @@ export default {
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
     if(path === '/meta/webhook') return metaWebhook(req, env, ctx);
     if(path === '/meta/status') return json(await metaStatus(env));
+    if(path === '/push/test-nrp'){   // 🔍 essai : même chemin qu'une vraie alerte « Ne répond pas » (pushNotify → tous les téléphones)
+      await pushNotify([{id: 'test-nrp-' + Date.now(), kind: 'nrp', title: '📵 Ne répond pas 2 (essai)', body: 'Essai de notification — app fermée'}]);
+      return json({last: fcmLast});
+    }
     if(path === '/push/zrstat'){   // 🔍 colis suivis par le relais (statuts) — lecture seule
       const l = await activeOrders(false), h = {};
       l.forEach(o => { const z = o.zr || {}; const k = (z.status || '-') + ' / ' + (z.stage || '-') + (z.parcelId ? '' : ' (pas envoyé)'); h[k] = (h[k] || 0) + 1; });
