@@ -794,6 +794,29 @@ async function dailyPhotosPush(force){
   return {sent: subs.length, phones: all.length, admins: [...admins], users: all.map(s => s.user || '(vide)'), last: fcmLast};
 }
 
+/* 📣 « Sponsor d'hier » : rappel aux admins même app fermée, à 00:30 puis chaque heure (xx:30) jusqu'à 12:30,
+   tant que le montant de la veille n'est pas saisi (meta/sponsor.days). Avant, seul l'app ouverte le rappelait. */
+async function sponsorPush(force){
+  const now = new Date(Date.now() + 3600 * 1000);   // heure d'Algérie
+  const h = now.getUTCHours(), mi = now.getUTCMinutes();
+  if(!force && (h > 12 || mi < 30 || mi > 33)) return {skip: 'pas l\'heure'};
+  const day = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+  const sp = await fsGetDoc('meta/sponsor').catch(() => null);
+  if(sp && sp.days && sp.days[day]) return {skip: 'déjà saisi', day};
+  const key = day + ' ' + h;
+  const st = await fsGetDoc('meta/sponsorPush').catch(() => null);
+  if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
+  const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
+  const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
+  const all = (await pushSubs()).filter(s => s.fcm);
+  let subs = all.filter(s => admins.has(String(s.user || '')));
+  if(!subs.length) subs = all.filter(s => !s.user);
+  if(subs.length) await fcmSend(subs, [{id: 'sp-' + day, kind: 'sponsor', title: '📣 Sponsor d\'hier',
+    body: 'Écris combien tu as dépensé en sponsor hier (' + day.slice(8, 10) + '/' + day.slice(5, 7) + ')'}]);
+  if(subs.length && fcmLast.ok > 0) await fsSetDoc('meta/sponsorPush', {last: key, at: new Date().toISOString()});
+  return {sent: subs.length, day, last: fcmLast};
+}
+
 /* ---------- 🔐 Connexion : vérifiée ICI (pas dans le téléphone), puis jeton Firebase signé ---------- */
 const authFails = new Map();   // ip → {n, until}
 async function authUsers(){
@@ -1169,6 +1192,7 @@ export default {
       return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
     if(path === '/push/summary-test'){ return json(await dailySummary(true)); }   // aperçu du résumé (envoie aux admins)
+    if(path === '/push/sponsor-now'){ return json(await sponsorPush(true)); }   // 📣 essai immédiat
     if(path === '/push/photos-now'){ return json(await dailyPhotosPush(true)); }   // 📸 essai immédiat (ouvrir le lien)
     if(path === '/push/key'){ const k = await getPushKeys(); return json({key: k.pub}); }
     if(path === '/push/recent'){
@@ -1432,6 +1456,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
     ctx.waitUntil((async () => {
       // 📸 « Photos du jour » EN PREMIER (avant, le suivi ZR de 6:00 épuisait la limite et elle ne partait jamais)
       try{ await dailyPhotosPush(); }catch(e){}
+      try{ await sponsorPush(); }catch(e){}
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
       if(env.ZR_API_KEY){ try{ const t = await tenantOf(env); if(t) await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); }catch(e){} }
       try{ await pushTick(); }catch(e){}
