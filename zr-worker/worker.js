@@ -612,10 +612,19 @@ async function pushSubs(){
     const r = await fetch(`${FS}/pushSubs?pageSize=300&key=${FS_KEY}` + (tok ? '&pageToken=' + encodeURIComponent(tok) : ''));
     if(!r.ok) break;
     const j = await r.json();
-    (j.documents || []).forEach(d => { const f = fromFs({mapValue: {fields: d.fields || {}}}); if(f.endpoint || f.fcm) out.push({id: d.name.split('/').pop(), endpoint: f.endpoint || '', fcm: f.fcm || ''}); });
+    (j.documents || []).forEach(d => { const f = fromFs({mapValue: {fields: d.fields || {}}}); if(f.endpoint || f.fcm) out.push({id: d.name.split('/').pop(), endpoint: f.endpoint || '', fcm: f.fcm || '', user: String(f.user || '')}); });
     tok = j.nextPageToken || '';
   } while(tok);
   return out;
+}
+// 📱 téléphones (APK) des admins ; si aucun nom ne correspond : ceux enregistrés sans nom d'employé connu
+async function adminSubs(){
+  const [users, all] = await Promise.all([authUsers(), pushSubs()]);
+  const names = role => new Set(users.filter(u => u.role === role).map(u => String(u.name || '')));
+  const admins = names('admin'), workers = names('worker'), fcm = all.filter(s => s.fcm);
+  let subs = fcm.filter(s => admins.has(s.user));
+  if(!subs.length) subs = fcm.filter(s => !workers.has(s.user));
+  return {subs, all: fcm, admins};
 }
 async function wake(subs){
   await Promise.all(subs.map(async s => {
@@ -761,13 +770,13 @@ async function ordersSince(field, iso, fields){
   return (await r.json()).filter(x => x.document).map(x => fromFs({mapValue: {fields: x.document.fields || {}}}));
 }
 async function dailySummary(force){
-  const now = new Date(Date.now() + 3600 * 1000);                 // Algérie = UTC+1 (pas d'heure d'été)
+  // Algérie = UTC+1 (pas d'heure d'été) ; −10 min : un réessai après minuit résume bien la journée qui vient de finir
+  const now = new Date(Date.now() + 3600 * 1000 - (force ? 0 : 600 * 1000));
   const day = now.toISOString().slice(0, 10);
   const start = new Date(Date.parse(day + 'T00:00:00Z') - 3600 * 1000).toISOString();   // 00:00 en Algérie
   if(!force){
     const done = await fsGetDoc('meta/dailySum').catch(() => null);
-    if(done && done.day === day) return;
-    await fsSetDoc('meta/dailySum', {day, at: new Date().toISOString()});
+    if(done && done.day === day) return {skip: 'déjà envoyée', day};
   }
   const [made, fin, hand] = await Promise.all([
     ordersSince('createdAt', start, ['total']),
@@ -779,12 +788,11 @@ async function dailySummary(force){
   const fr = n => Math.round(n).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ');
   const item = {id: 'sum-' + day, kind: 'summary', title: '📊 Résumé du jour',
     body: `${made.length} commande${made.length > 1 ? 's' : ''} ajoutée${made.length > 1 ? 's' : ''} · ${fr(ca)} DA · ${del} livrée${del > 1 ? 's' : ''} · ${ret} retour${ret > 1 ? 's' : ''}`};
-  // seulement les téléphones des admins
-  const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
-  const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
-  const subs = (await pushSubs()).filter(s => admins.has(String(s.user || '')));
-  if(subs.length) await fcmSend(subs.filter(s => s.fcm), [item]);
-  return item;
+  // seulement les téléphones des admins ; journée marquée « envoyée » seulement si un téléphone l'a reçue
+  const {subs} = await adminSubs();
+  if(subs.length) await fcmSend(subs, [item]);
+  if(!force && subs.length && fcmLast.ok > 0) await fsSetDoc('meta/dailySum', {day, at: new Date().toISOString()});
+  return {sent: subs.length, body: item.body, last: fcmLast};
 }
 
 /* ---------- 📸 Photos du jour (heure d'Algérie) ---------- */
@@ -800,11 +808,7 @@ async function dailyPhotosPush(force){
   const key = force ? day + ' test-' + hm : day + ' ' + due;
   const st = await fsGetDoc('meta/photoDaily').catch(() => null);
   if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
-  const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
-  const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
-  const all = (await pushSubs()).filter(s => s.fcm);
-  let subs = all.filter(s => admins.has(String(s.user || '')));
-  if(!subs.length) subs = all.filter(s => !s.user);   // téléphone enregistré avant la connexion : nom vide
+  const {subs, all, admins} = await adminSubs();
   if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', title: '📸 Photos du jour',
     body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
   // marquée « envoyée » seulement si au moins un téléphone l'a reçue → sinon on réessaie la minute suivante (jusqu'à 06:03)
@@ -824,11 +828,7 @@ async function sponsorPush(force){
   const key = day + ' ' + h;
   const st = await fsGetDoc('meta/sponsorPush').catch(() => null);
   if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
-  const users = await fetch(`${FS}/users?key=${FS_KEY}&pageSize=200`).then(r => r.json()).catch(() => ({}));
-  const admins = new Set((users.documents || []).map(d => fromFs({mapValue: {fields: d.fields || {}}})).filter(u => u.role === 'admin').map(u => String(u.name || '')));
-  const all = (await pushSubs()).filter(s => s.fcm);
-  let subs = all.filter(s => admins.has(String(s.user || '')));
-  if(!subs.length) subs = all.filter(s => !s.user);
+  const {subs} = await adminSubs();
   if(subs.length) await fcmSend(subs, [{id: 'sp-' + day, kind: 'sponsor', title: '📣 Sponsor d\'hier',
     body: 'Écris combien tu as dépensé en sponsor hier (' + day.slice(8, 10) + '/' + day.slice(5, 7) + ')'}]);
   if(subs.length && fcmLast.ok > 0) await fsSetDoc('meta/sponsorPush', {last: key, at: new Date().toISOString()});
@@ -1514,7 +1514,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
     // chaque minute : notifications push ; toutes les 10 minutes : suivi ZR (comme avant)
     const st = new Date(event.scheduledTime || Date.now());
     const zrTurn = st.getUTCMinutes() % 10 === 0;
-    const summary = st.getUTCHours() === 22 && st.getUTCMinutes() >= 59;
+    const summary = (st.getUTCHours() === 22 && st.getUTCMinutes() >= 59) || (st.getUTCHours() === 23 && st.getUTCMinutes() <= 4);   // 23:59, réessai jusqu'à 00:04
     subreq = 0;
     // 🔍 journal de chaque passage (cronLog/mMM, 60 dernières minutes) : visible dans /push/diag
     const log = {at: new Date().toISOString(), steps: {}};

@@ -117,6 +117,8 @@
   function localNotify(title, o){
     o = o || {};
     if(!LN) return Promise.resolve();
+    // 🔔 le relais envoie déjà ces alertes à ce téléphone (même app ouverte) → une seule notification, pas de doublon
+    if(window.pushOn && /^(rupture-|order-|nrp$|sponsor-)/.test(String(o.tag || ''))) return Promise.resolve();
     return LN.schedule({notifications: [{id: idOf(o.tag || (title + Date.now())), title: String(title || 'Atelier Stock'), body: String(o.body || ''),
       channelId: 'atelier', smallIcon: 'ic_stat_notify', iconColor: '#BC4FA0', extra: {tag: o.tag || ''}}]}).catch(() => {});
   }
