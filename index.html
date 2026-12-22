@@ -3434,6 +3434,15 @@ async function adjustQty(id, delta){
 }
 async function deleteProduct(id){
   await loadProducts();
+  // 📊 garder une fiche légère du modèle supprimé : ses ventes passées restent dans les statistiques
+  //    (nom, catégorie, photo) — les commandes elles-mêmes ne sont jamais touchées
+  const gone = products.find(x=>x.id===id);
+  if(gone && FIREBASE_OK){
+    const small = v => (typeof v === 'string' && v.length < 150000) ? v : '';
+    const colors = (gone.colors||[]).map(c => ({name: (c&&c.name)||'', img: small(c&&c.img)}));
+    try{ await withTimeout(db.collection('deletedProducts').doc(id).set({id, name: gone.name||'', cat: gone.cat||'', img: small(gone.img), colorName: gone.colorName||'',
+      colors: JSON.stringify(colors).length < 600000 ? colors : [], cost: Number(gone.cost)||0, price: Number(gone.price)||0, deletedAt: new Date().toISOString()}), 8000); }catch(e){}
+  }
   products = products.filter(x=>x.id!==id);
   await deleteProductDoc(id);
   refreshCurrentInventoryView();

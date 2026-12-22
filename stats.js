@@ -19,6 +19,14 @@
   const dayKey = d => { const x = new Date(d); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
   const allOrders = () => (typeof orders !== 'undefined' && Array.isArray(orders)) ? orders : [];
   const allProducts = () => (typeof products !== 'undefined' && Array.isArray(products)) ? products : [];
+  // 📊 modèles supprimés : leurs ventes restent comptées (nom, catégorie, photo pour les classements)
+  let delProds = {}, delLoaded = false;
+  const loadDeleted = () => {
+    if(delLoaded || typeof db === 'undefined' || !db) return; delLoaded = true;
+    db.collection('deletedProducts').get().then(s => { const m = {}; s.forEach(d => { const p = d.data(); p.id = d.id; p.deleted = true; m[d.id] = p; }); delProds = m; })
+      .catch(() => { delLoaded = false; });
+  };
+  setTimeout(loadDeleted, 5000);
   const isHand = o => !!(o && o.customer && o.customer.deliveryType === 'main');   // 🤝 remise en main propre = livrée tout de suite
   const stageOf = o => isHand(o) ? ((o.deferred && o.deferredDate && !o.handDone) ? 'planned' : 'delivered') : ((o.zr && o.zr.stage) || '');
   const Z = o => isHand(o) ? {stage: stageOf(o), finalAt: o.handDone || o.createdAt, sentAt: o.createdAt, paid: true, deliveryPrice: 0, returnPrice: 0} : (o.zr || {});
@@ -290,7 +298,8 @@
     const cur = ALL.filter(o => inRange(o, R.from, R.to));
     const prev = ALL.filter(o => inRange(o, R.prevFrom, R.prevTo));
     const sum = (l, f) => l.reduce((t, o) => t + (Number(f(o)) || 0), 0);
-    const prodById = {}; P.forEach(p => prodById[p.id] = p);
+    loadDeleted();
+    const prodById = Object.assign({}, delProds); P.forEach(p => prodById[p.id] = p);
 
     // argent
     const ca = sum(cur, o => o.total), caP = sum(prev, o => o.total);
