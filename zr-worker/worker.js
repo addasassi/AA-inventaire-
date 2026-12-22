@@ -683,7 +683,7 @@ async function fcmSend(subs, items){
           body: JSON.stringify({message: {token: s.fcm,
             notification: {title: String(x.title || 'Atelier Stock'), body: String(x.body || '')},
             data: {id: String(x.id || ''), kind: String(x.kind || '')},
-            android: {priority: 'HIGH', ttl: '3600s', notification: {channel_id: 'atelier', tag: String(x.id || ''), sound: 'default',
+            android: {priority: 'HIGH', ttl: (x.ttl || 3600) + 's', notification: {channel_id: 'atelier', tag: String(x.id || ''), sound: 'default',
               default_vibrate_timings: true, notification_priority: 'PRIORITY_MAX', visibility: 'PUBLIC', icon: 'ic_stat_notify', color: '#BC4FA0'}}}})});
         if(r.ok) fcmLast.ok++;
         if(!r.ok){
@@ -809,7 +809,7 @@ async function dailyPhotosPush(force){
   const st = await fsGetDoc('meta/photoDaily').catch(() => null);
   if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
   const {subs, all, admins} = await adminSubs();
-  if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', title: '📸 Photos du jour',
+  if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', ttl: 6 * 3600, title: '📸 Photos du jour',
     body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
   // marquée « envoyée » seulement si au moins un téléphone l'a reçue → sinon on réessaie la minute suivante (jusqu'à 06:03)
   if(subs.length && fcmLast.ok > 0) await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString()});
