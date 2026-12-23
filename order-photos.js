@@ -166,6 +166,11 @@
     {bubble: [[217, 253, 211], [255, 255, 255]], own: [217, 253, 211], bg: [[245, 241, 235], [239, 234, 226], [232, 222, 208]], t: 34},
     {bubble: [[0, 92, 75], [20, 77, 55], [32, 44, 51], [36, 38, 38]], own: null, bg: [[11, 20, 26], [18, 27, 33], [22, 23, 23]], t: 22}
   ];
+  // galerie de photos ouverte (Messenger « 5 photos », Facebook, téléphone) : vignettes sur fond uni, clair ou noir
+  const GALLERY = [
+    {bubble: [[255, 255, 255]], bg: [[240, 240, 240], [228, 230, 235]], t: 26, page: true, grey: [[240, 240, 240], [228, 230, 235]]},
+    {bubble: [[0, 0, 0]], bg: [[18, 18, 18], [28, 28, 30], [36, 37, 38], [48, 48, 48], [58, 59, 60]], t: 20, page: true, grey: [[48, 48, 48], [58, 59, 60]]}
+  ];
   function readChat(im){
     const W0 = im.naturalWidth || im.width, H0 = im.naturalHeight || im.height;
     if(H0 / W0 < 1.2) return null;
@@ -186,9 +191,13 @@
       const top = share(100, i => (Math.round(H * .068) * W + Math.round(W * (.01 + .98 * i / 100))) * 4, [[255, 255, 255]], 20);
       if(col(.015) > .85 && col(.985) > .8 && top > .5) T = THEMES[0];
     }
+    if(!T) for(const th of GALLERY){
+      const col = x => { let c = 0; for(let i = 0; i < 150; i++){ const j = (Math.round(H * (.12 + .84 * i / 150)) * W + Math.round(W * x)) * 4; if(th.bubble.concat(th.bg).some(q => near(a, j, q, th.t))) c++; } return c / 150; };
+      if(col(.012) > .9 && col(.988) > .9){ T = th; break; }
+    }
     if(!T) return null;
     const isBub = i => T.bubble.some(c => near(a, i, c, T.t)), isBg = i => T.bg.some(c => near(a, i, c, T.t));
-    const Y0 = Math.round(H * .122), Y1 = Math.round(H * .908);
+    const Y0 = Math.round(H * (T.page ? .045 : .122)), Y1 = Math.round(H * (T.page ? .975 : .908));
     // blocs de 6 px qui ne sont ni fond ni bulle, rétrécis pour séparer les emojis et le texte
     const S = 6, w = Math.floor(W / S), h = Math.floor((Y1 - Y0) / S), g = new Int32Array((w + 1) * (h + 1));
     for(let y = 0; y < h; y++){ let r = 0; for(let x = 0; x < w; x++){ let c = 0; for(const [dx, dy] of [[1, 1], [4, 1], [1, 4], [4, 4]]){ const i = ((Y0 + y * S + dy) * W + x * S + dx) * 4; if(!isBub(i) && !isBg(i)) c++; } r += c >= 2 ? 1 : 0; g[(y + 1) * (w + 1) + x + 1] = g[y * (w + 1) + x + 1] + r; } }
@@ -229,6 +238,24 @@
     };
     boxes.forEach(b => { const x0 = b[0] * S, x1 = Math.min(W, b[2] * S), y0 = Y0 + b[1] * S, y1 = Y0 + b[3] * S; if(sum(Math.max(0, b[0]), Math.max(0, b[1]), Math.min(w, b[2]), Math.min(h, b[3])) > .5 * (b[2] - b[0]) * (b[3] - b[1])) cut(x0, y0, x1, y1, 0); });
     tiles.sort((p, q) => Math.abs(p.y - q.y) > 40 ? p.y - q.y : p.x - q.x);
+
+    if(T.page){ // au moins 2 vignettes de même taille et alignées, sinon c'est une simple photo (ex. article sur fond blanc)
+      // conversation Messenger : bulles grises de la cliente (à gauche)
+      let gr = 0, tot = 0;
+      for(let y = Math.round(H * .13); y < H * .88; y += 3){ tot++; let c = 0, m = 0; for(let x = Math.round(W * .06); x < W * .9; x += 6){ if(T.grey.some(q => near(a, (y * W + x) * 4, q, 12))) c++; m++; } if(c / m > .14 && !tiles.some(t => y > t.y * k && y < (t.y + t.h) * k)) gr++; }
+      if(gr / tot > .018){
+        // bulles colorées de la boutique : lignes d'une seule couleur vive → pas des photos
+        const flat = t => { let f = 0, n = 0; for(let y = t.y * k + 10; y < (t.y + t.h) * k - 10; y += 7){ const px = []; for(let x = t.x * k + 8; x < (t.x + t.w) * k - 8; x += 5) px.push((Math.round(y) * W + Math.round(x)) * 4); let best = 0; for(let q = 0; q < px.length; q += 6){ const c = [a[px[q]], a[px[q] + 1], a[px[q] + 2]]; if(Math.max(...c) - Math.min(...c) < 80) continue; best = Math.max(best, px.filter(i => near(a, i, c, 22)).length / px.length); } n++; if(best > .5) f++; } return n && f / n > .7; };
+        const real = tiles.filter(t => (t.y + t.h) * k > H * .135 && t.y * k < H * .9 && !flat(t));
+        const y0 = Math.round(H * .115), y1 = Math.round(H * .905), o = document.createElement('canvas'); o.width = W; o.height = y1 - y0;
+        const c = o.getContext('2d'); c.drawImage(cv, 0, -y0); c.fillStyle = 'rgb(' + T.bubble[0] + ')';
+        real.forEach(t => c.fillRect(t.x * k - 3, t.y * k - y0 - 3, t.w * k + 6, t.h * k + 6));
+        return {tiles: real, text: o.toDataURL('image/jpeg', .9), bubbles: 1};
+      }
+      const eq = (x, y) => Math.abs(x - y) < W / k * .035;
+      const ok = tiles.filter((p, i) => tiles.some((q, j) => i !== j && eq(p.w, q.w) && (eq(p.x, q.x) || (eq(p.y, q.y) && eq(p.h, q.h)))));
+      return ok.length >= 2 ? {tiles: ok, text: null, bubbles: 0} : null;
+    }
 
     // bulles de texte : recopiées à gauche sur fond gris (le relais lit les bulles grises de gauche)
     const rows2 = []; let s0 = -1;
@@ -403,7 +430,7 @@
   function install(){
     const folders = document.getElementById('orderCatFolders'); if(!folders || document.getElementById('op-box')) return;
     const box = document.createElement('div'); box.id = 'op-box';
-    box.innerHTML = '<button type="button" id="op-btn">🖼️ Photos de la commande<small>Photos ou capture WhatsApp : articles + infos client</small></button><input type="file" id="op-file" accept="image/*" multiple hidden><div id="op-status" role="status"></div><div id="op-rows"></div>';
+    box.innerHTML = '<button type="button" id="op-btn">🖼️ Photos de la commande<small>Photos ou capture WhatsApp / Messenger : articles + infos client</small></button><input type="file" id="op-file" accept="image/*" multiple hidden><div id="op-status" role="status"></div><div id="op-rows"></div>';
     folders.insertAdjacentElement('beforebegin', box);
     const fi = document.getElementById('op-file');
     document.getElementById('op-btn').onclick = () => fi.click();
