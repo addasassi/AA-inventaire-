@@ -7,7 +7,7 @@ if(U && T){
   const r = await (await fetch(RELAY + '/auth/github', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: gh.value})})).json();
   if(!r.ok) throw new Error('Connexion Firestore refusée : ' + r.error);
   const raw = globalThis.fetch;
-  globalThis.fetch = (u, init = {}) => String(u).startsWith('https://firestore.googleapis.com/')
+  globalThis.fetch = (u, init = {}) => String(u).startsWith('https://firestore.googleapis.com/') || String(u).startsWith(RELAY + '/')
     ? raw(u, {...init, headers: {...(init.headers || {}), Authorization: 'Bearer ' + r.idToken}}) : raw(u, init);
   console.log('🔐 Firestore : connecté (robot GitHub)');
 }else console.log('⚠️ pas de jeton GitHub (id-token: write manquant ?) — accès anonyme');

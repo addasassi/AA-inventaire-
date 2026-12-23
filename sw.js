@@ -67,7 +67,8 @@ const PUSH_API = 'https://atelier-zr.mohammedsassiadda.workers.dev';
 self.addEventListener('push', (event) => { event.waitUntil(onPush()); });
 async function onPush(){
   let items = [];
-  try{ const r = await fetch(PUSH_API + '/push/recent', {cache: 'no-store'}); items = (await r.json()).items || []; }catch(e){}
+  try{ const sub = await self.registration.pushManager.getSubscription();
+    const r = await fetch(PUSH_API + '/push/recent', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({endpoint: sub ? sub.endpoint : ''})}); items = (await r.json()).items || []; }catch(e){}
   const c = await caches.open('atelier-push');
   let seen = [];
   try{ const h = await c.match('/seen'); if(h) seen = await h.json(); }catch(e){}

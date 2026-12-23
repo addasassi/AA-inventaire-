@@ -1141,7 +1141,7 @@ async function tgFile(req, env){
 
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type'};
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization'};
 const json = (b, s = 200) => new Response(JSON.stringify(b), {status: s, headers: {...CORS, 'Content-Type': 'application/json'}});
 
 /* ---------- Chatbot Messenger (SendPulse) : modèles en stock depuis le catalogue ---------- */
@@ -1350,15 +1350,18 @@ function wooMove(piece, d){   // d < 0 : vendu ; d > 0 : remis
 const WOO_NEW_W = {59: 3, 60: 5, 61: 7, 62: 12, 63: 13, 64: 14, 65: 17, 66: 17, 67: 26, 68: 28, 69: 32};
 
 async function wooApply(o){
-  const id = 'w' + o.id, recPath = 'wooOrders/' + o.id, ordPath = 'orders/' + id;
+  const recPath = 'wooOrders/' + o.id;
   const tx = (await fsTx('beginTransaction', {options: {readWrite: {}}})).transaction;
   let done = false;
   try{
     const lines = Array.isArray(o.lines) ? o.lines : [];
-    const base = await fsTxRead(tx, [recPath, ordPath, 'meta/stockLight', ...(lines.some(l => l.pack) ? ['meta/packs'] : [])]);
-    const rec = fromFs({mapValue: {fields: base[recPath] || {}}}), order = base[ordPath] ? fromFs({mapValue: {fields: base[ordPath]}}) : null;
+    const r0 = await fsTxRead(tx, [recPath]), rec = fromFs({mapValue: {fields: r0[recPath] || {}}});
+    // n° de commande impossible à deviner (il sert de clé pour /label, /send…) ; gardé tant que la commande vit
+    const id = rec.orderId || 'w' + o.id + '-' + [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join(''), ordPath = 'orders/' + id;
+    const base = await fsTxRead(tx, [ordPath, 'meta/stockLight', ...(lines.some(l => l.pack) ? ['meta/packs'] : [])]);
+    const order = base[ordPath] ? fromFs({mapValue: {fields: base[ordPath]}}) : null;
     const writes = [], set = (path, fields, mask) => writes.push({update: {name: FS_BASE + '/' + path, fields}, ...(mask ? {updateMask: {fieldPaths: mask}} : {})});
-    const setRec = state => set(recPath, toFs({state, at: new Date().toISOString()}).mapValue.fields);
+    const setRec = state => set(recPath, toFs({state, orderId: state === 'out' ? '' : id, at: new Date().toISOString()}).mapValue.fields);
     const docs = {}, moved = new Map();
     const load = async ids => { const need = [...new Set(ids)].filter(x => x && /^[\w-]{1,80}$/.test(x) && !(x in docs)); const got = await fsTxRead(tx, need.map(x => 'products/' + x)); need.forEach(x => { docs[x] = got['products/' + x] || null; }); };
     const move = (pid, piece, d) => { wooMove(piece, d); const m = moved.get(pid) || {main: false, col: false, q: {}}; m[piece.ci === null ? 'main' : 'col'] = true; m.q[piece.k] = piece.qty; moved.set(pid, m); };
@@ -1455,6 +1458,15 @@ async function wooSync(id, tok){
   if(res.changed) await pushTick();   // 🔔 téléphones prévenus tout de suite
   return res;
 }
+/* 🔒 pages réservées à l'équipe : jeton de connexion Firebase (Authorization: Bearer …). Ce sont les règles Firestore
+   qui décident : meta/pushLog n'est lisible que par un admin / employé / service connecté. */
+async function staff(req){
+  const a = req.headers.get('Authorization') || '';
+  if(!/^Bearer [\w.-]{100,}$/.test(a)) return false;
+  const r = await realFetch(`${FS}/meta/pushLog`, {headers: {Authorization: a}}).catch(() => null);
+  return !!r && r.ok;
+}
+const STAFF_ONLY = ['/push/zrstat', '/push/test-nrp', '/push/summary-test', '/push/deferred-now', '/push/sponsor-now', '/push/photos-now', '/raw'];
 async function wooOrder(req, ctx){
   const b = await req.json().catch(() => ({})), id = Number(b.id);
   if(!Number.isInteger(id) || id <= 0 || !/^[A-Za-z0-9]{24,64}$/.test(b.tok || '')) return json({ok: false}, 400);
@@ -1467,6 +1479,7 @@ export default {
     if(env.FCM_SA) FCM_SA = env.FCM_SA;
     if(req.method === 'OPTIONS') return new Response(null, {headers: CORS});
     const path = new URL(req.url).pathname.replace(/\/+$/, '') || '/';
+    if(STAFF_ONLY.includes(path) && !(await staff(req))) return json({ok: false, error: 'Réservé à l\'équipe'}, 403);
     if(path === '/bot') return botCatalog(req);
     if(path === '/img') return liveImage(req, ctx);
     if(path === '/dl'){   // photo du catalogue en « pièce jointe » : le navigateur de Messenger la télécharge directement
@@ -1515,6 +1528,8 @@ export default {
         if(tok){ out.thisPhone = all.some(x => x.fcm === tok); } }catch(e){}
       try{ out.last = await fsGetDoc('meta/pushDiag'); }catch(e){}
       try{ const st = await fsGetDoc('meta/pushState'); out.cron = st && st.at || null; }catch(e){}
+      // sans connexion : seulement l'état technique, jamais de nom, de téléphone ni de texte de notification
+      if(!(await staff(req))) return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
       try{ const h = await fsGetDoc('meta/pushLog'); out.sends = JSON.parse((h && h.list) || '[]'); }catch(e){}
       try{ const r = await fetch(`${FS}/cronLog?pageSize=60&key=${FS_KEY}`); const j = await r.json();
         out.runs = (j.documents || []).map(d => { try{ return JSON.parse(d.fields.log.stringValue); }catch(e){ return null; } }).filter(Boolean)
@@ -1531,6 +1546,10 @@ export default {
     if(path === '/push/recent'){
       const q = (await fsGetDoc('meta/pushQueue')) || {};
       let list = []; try{ list = JSON.parse(q.items || '[]'); }catch(e){}
+      // texte complet seulement pour un navigateur abonné (son adresse d'abonnement est secrète) ; sinon titre sans détails
+      const b = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
+      const known = typeof b.endpoint === 'string' && /^https:\/\//.test(b.endpoint) && !!(await fsGetDoc('pushSubs/' + b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(b.endpoint))).slice(0, 32)).catch(() => null));
+      if(!known) list = list.map(x => ({id: x.id, at: x.at, kind: x.kind, title: x.kind === 'rupture' ? x.title : 'Atelier Stock', body: 'Nouvelle activité : ouvrez l\'app'}));
       return new Response(JSON.stringify({items: list.filter(x => Date.now() - Date.parse(x.at) < 30 * 60 * 1000)}), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
     }
     if(path === '/push/sub' && req.method === 'POST'){
