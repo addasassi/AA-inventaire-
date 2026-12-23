@@ -488,7 +488,7 @@
         const img = (window.chatTextImage && await window.chatTextImage(files[i])) || await shrink(files[i]);   // groupe WhatsApp : bulles vertes comprises
         let j = null;
         try{ j = await window.zrCall('/ocr', {image: img}); }catch(e){ j = {ok: false, error: e.message}; }
-        if(j && j.ok && j.text) texts.push(String(j.text).trim());
+        if(j && j.ok && j.text){ const c = window.ocrClean ? window.ocrClean(j.text) : String(j.text).trim(); if(c) texts.push(c); }
         else toast('Capture ' + (i + 1) + ' illisible' + (j && j.error ? ' : ' + j.error : ''), true);
       }
       if(!texts.length) return;

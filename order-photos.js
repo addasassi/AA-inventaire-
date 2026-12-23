@@ -242,7 +242,12 @@
       let x0 = W, x1 = 0, ye = 0, n = 0;
       for(let y = y0; y < y1; y += 3) for(let x = 0; x < W; x += 3){ const i = (y * W + x) * 4; if(isBub(i)){ x0 = Math.min(x0, x); x1 = Math.max(x1, x); } n++; if(a[i] > 200 && a[i + 1] > 120 && a[i + 2] < 110) ye++; }
       return {x0, x1, y0, y1, emoji: ye / n > .06};
-    }).filter(b => !b.emoji && b.x1 - b.x0 > W * .2);
+    }).filter(b => !b.emoji && b.x1 - b.x0 > W * .2).filter(b => {
+      // titre d'une galerie (« 5 photos ») ou bande avec l'heure seule : pas un message
+      if(tiles.some(t => t.w * k < W * .25 && t.x * k > b.x0 - 8 && (t.x + t.w) * k < b.x1 + 8 && (Math.abs(t.y * k - b.y1) < W * .07 || Math.abs(b.y0 - (t.y + t.h) * k) < W * .07))) return false;
+      let l = W, r = 0; for(let y = b.y0 + 8; y < b.y1 - 8; y += 2) for(let x = b.x0 + 14; x < b.x1 - 14; x += 2){ const i = (y * W + x) * 4, v = .3 * a[i] + .59 * a[i + 1] + .11 * a[i + 2]; if(T.t < 30 ? v > 150 : v < 150){ l = Math.min(l, x); r = Math.max(r, x); } }
+      return r > l && !(r - l < W * .22 && b.x1 - b.x0 > W * .4 && l > b.x0 + (b.x1 - b.x0) * .6);
+    });
     let text = null;
     if(bubbles.length){
       const out = document.createElement('canvas'), pad = 14; out.width = W; out.height = bubbles.reduce((t, b) => t + b.y1 - b.y0 + pad, pad);
@@ -258,6 +263,12 @@
     return {tiles, text, bubbles: bubbles.length};
   }
   window.chatTextImage = async file => { const u = URL.createObjectURL(file); try{ const c = readChat(await load(u)); return c && c.text; }catch(e){ return null; }finally{ URL.revokeObjectURL(u); } };
+  // capture sans texte : l'IA répond par une phrase (« Je suis désolé, il n'y a pas de texte… ») → jamais dans le message
+  const CHATTER = /d[ée]sol[ée]|sorry|capture d.{0,2}[ée]cran|screenshot|pas de texte|aucun(e)? (texte|information|message|contenu)|no (visible )?text|recopier|extraire|pourriez-vous|voici le texte|here is the text|serais ravi|vous aider|i can.?(no)?t|je ne (peux|vois)|l.image (est|ne|montre)|لا يوجد (اي |أي )?نص|لا يوجد في الصور|آسف|عذرا/i;
+  window.ocrClean = t => String(t || '').split(/\n+/).map(l => l.trim()).filter(l => {
+    if(!l || /^\d+\s*photos?$|^\d{1,2}[:h]\d{2}\D{0,3}$/i.test(l)) return false;
+    return /0[5-7](?:[\s.\-]*\d){8}/.test(l) || !CHATTER.test(l);
+  }).join('\n');
   async function readText(imgs){
     const ta = document.getElementById('text-import'), go = document.getElementById('text-import-btn');
     if(!ta || !go || pickerMode === 'editOrder') return '';
@@ -265,12 +276,12 @@
     if(ta.value.trim()) return '';                      // un message est déjà collé : on n'y touche pas
     const res = await Promise.all(imgs.slice(0, 5).map(image => window.zrCall('/ocr', {image}).catch(() => null)));
     const lines = [], seen = new Set();                 // la même bulle peut être sur 2 captures qui se suivent
-    res.forEach(j => { if(j && j.ok && j.text) String(j.text).split(/\n+/).forEach(l => { l = l.trim(); if(/^\d+\s*photos?$|^\d{1,2}[:h]\d{2}\D{0,3}$/i.test(l)) return; const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
-    if(!lines.length) return '⚠️ Texte illisible : collez le message.';
+    res.forEach(j => { if(j && j.ok && j.text) window.ocrClean(j.text).split('\n').forEach(l => { const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
+    if(!lines.length) return res.every(j => j && j.ok) ? 'Pas de texte sur la capture : collez le message de la cliente.' : '⚠️ Texte illisible : collez le message.';
     if(ta.value.trim()) return '';
     ta.value = lines.join('\n'); go.click();
     const tels = new Set((ta.value.replace(/[\s.\-]/g, '').match(/0[5-7]\d{8}/g) || []));
-    return (tels.size > 1 ? '⚠️ ' + tels.size + ' numéros trouvés : vérifiez que c\'est la même cliente.' : '📝 Infos client remplies : vérifiez le téléphone.') + (res.some(j => !j || !j.ok) ? ' ⚠️ Une capture n\'a pas pu être lue.' : '');
+    return (tels.size > 1 ? '⚠️ ' + tels.size + ' numéros trouvés : vérifiez que c\'est la même cliente.' : '📝 Infos client remplies : vérifiez le téléphone.') + (!tels.size && res.some(j => !j || !j.ok) ? ' ⚠️ Une capture n\'a pas pu être lue.' : '');
   }
   // photo différente du même modèle : reconnaissance IA déjà utilisée par la recherche visuelle → propositions seulement
   async function matchAi(im, box, list, say){
