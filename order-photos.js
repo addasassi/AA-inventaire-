@@ -4,6 +4,8 @@
    1) même photo que dans le stock (même recadrée ou capture Facebook) :
       comparaison directe, sans Internet. Si c'est sûr → ajoutée au panier ;
    2) sinon : jusqu'à 3 propositions, l'employé choisit (rien n'est ajouté seul).
+   Capture d'écran WhatsApp entière : chaque photo de la capture est traitée à part, et le
+   texte (téléphone, adresse, nom) est lu puis analysé comme un message collé.
    Rien n'est enregistré ni envoyé à ZR ici : il faut toujours « Enregistrer ».
    Dépend de (index.html) : products, cart, pickerMode, loadProducts, addToCart,
    addColorToCart, setCartQty, makeCartKey, cartLineInfo, getAvailableStock,
@@ -49,7 +51,7 @@
     for(let i = 0; i < n; i++){ const x = a[i] - ma, y = b[i] - mb; ab += x * y; aa += x * x; bb += y * y; d += Math.abs(x - y); }
     return ab / (Math.sqrt(aa * bb) + 1e-6) - (d / n) / 255;
   }
-  function sample(px, x0, y0, w, h){
+  function sample(px, x0, y0, w, h, G){
     const o = new Float32Array(G * G * 3);
     for(let j = 0; j < G; j++) for(let i = 0; i < G; i++){
       const fx = Math.min(P - 1.001, Math.max(0, x0 + (i + .5) * w / G - .5)), fy = Math.min(P - 1.001, Math.max(0, y0 + (j + .5) * h / G - .5));
@@ -62,16 +64,23 @@
     return o;
   }
   // cherche la photo « small » dans « big » (photo recadrée par WhatsApp, zoom…) ; ar = largeur / hauteur
-  function inside(small, sAr, big, bAr){
-    const g = sample(small, 0, 0, P, P); let best = -1;
+  function inside(small, sAr, big, bAr, fast){
+    const n = fast ? 8 : G, step = fast ? 5 : 2.5, g = sample(small, 0, 0, P, P, n); let best = -1;
     let fw = 1, fh = bAr / sAr; if(fh > 1){ fw = 1 / fh; fh = 1; }   // plus grande fenêtre de même forme
-    for(const k of [1, .92, .84, .76, .68]){
-      const w = P * fw * k, h = P * fh * k; if(w < P * .4 || h < P * .4) break;
-      const nx = Math.ceil((P - w) / 2.5), ny = Math.ceil((P - h) / 2.5);
-      for(let a = 0; a <= nx; a++) for(let b = 0; b <= ny; b++){
-        const s = gridSim(g, sample(big, nx ? (P - w) * a / nx : 0, ny ? (P - h) * b / ny : 0, w, h));
-        if(s > best) best = s;
-      }
+    let at = null;
+    const tryAt = (k, x, y, sx) => {
+      const w = P * fw * k * sx, h = P * fh * k; if(w < P * .3 || h < P * .3 || w > P || h > P) return false;
+      x = Math.max(0, Math.min(P - w, x)); y = Math.max(0, Math.min(P - h, y));
+      const s = gridSim(g, sample(big, x, y, w, h, n)); if(s <= best) return false; best = s; at = [k, x, y, sx]; return true;
+    };
+    for(const k of fast ? [1, .84, .7] : [1, .92, .84, .76, .68]){
+      const w = P * fw * k, h = P * fh * k, nx = Math.ceil((P - w) / step), ny = Math.ceil((P - h) / step);
+      for(let a = 0; a <= nx; a++) for(let b = 0; b <= ny; b++) tryAt(k, nx ? (P - w) * a / nx : 0, ny ? (P - h) * b / ny : 0, 1);
+    }
+    // ajustement fin autour de la meilleure position
+    if(!fast && at && best > .45) for(let d = 1.6, dk = .05; d > .15; d /= 2, dk /= 2) for(let t = 0, go = true; go && t < 8; t++){
+      go = false; const [k, x, y, sx] = at;
+      for(const [a, b, c, e] of [[d, 0, 0, 0], [-d, 0, 0, 0], [0, d, 0, 0], [0, -d, 0, 0], [0, 0, dk, 0], [0, 0, -dk, 0], [-d, -d, dk, 0], [d, d, -dk, 0], [0, 0, 0, dk], [0, 0, 0, -dk]]) if(tryAt(k + c, x + a, y + b, sx + e)) go = true;
     }
     return best;
   }
@@ -85,24 +94,136 @@
     return l;
   }
   const tick = () => new Promise(r => setTimeout(r));
-  async function prepareStock(list, say){
-    for(let i = 0; i < list.length; i++){
-      const s = list[i], old = thumbs.get(s.key);
-      if(old && old.src === s.img) continue;
-      try{ const im = await load(s.img); thumbs.set(s.key, {src: s.img, px: pixels(im, P, P), ar: im.naturalWidth / im.naturalHeight}); embs.delete(s.key); }
-      catch(e){ thumbs.delete(s.key); }
-      if(i % 12 === 0){ say('Préparation du stock ' + (i + 1) + '/' + list.length + '…'); await tick(); }
+  // vignettes gardées sur le téléphone (IndexedDB) : la préparation du stock ne se fait qu'une fois par photo
+  const sig = t => { let h = t.length; const k = Math.max(1, Math.floor(t.length / 400)); for(let i = 0; i < t.length; i += k) h = (h * 31 + t.charCodeAt(i)) | 0; return h; };
+  let dbP = null;
+  const idb = () => dbP || (dbP = new Promise(ok => { try{ const q = indexedDB.open('orderPhotos', 1); q.onupgradeneeded = () => q.result.createObjectStore('t'); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); }catch(e){ ok(null); } }));
+  let restored = null;
+  const restore = () => restored || (restored = (async () => {
+    const d = await idb(); if(!d) return;
+    await new Promise(ok => { try{ const o = d.transaction('t').objectStore('t'), k = o.getAllKeys(), v = o.getAll(); v.onsuccess = () => { k.result.forEach((x, i) => { if(!thumbs.has(x)) thumbs.set(x, v.result[i]); }); ok(); }; v.onerror = () => ok(); }catch(e){ ok(); } });
+  })());
+  async function small(src){
+    if(window.createImageBitmap && /^data:/.test(src)){
+      try{ // décodage hors du fil principal : l'écran ne se bloque pas
+        const bin = atob(src.slice(src.indexOf(',') + 1)), u = new Uint8Array(bin.length); for(let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u])); const r = {px: Uint8Array.from(pixels(bm, P, P)), ar: bm.width / bm.height}; bm.close(); return r;
+      }catch(e){}
     }
+    const im = await load(src); return {px: Uint8Array.from(pixels(im, P, P)), ar: im.naturalWidth / im.naturalHeight};
+  }
+  let prep = Promise.resolve();
+  function prepareStock(list, say){ return prep = prep.then(() => prepare(list, say)).catch(e => console.warn(e)); }
+  async function prepare(list, say){
+    await restore();
+    const todo = list.filter(s => { s.sig = sig(s.img); const o = thumbs.get(s.key); return !o || o.sig !== s.sig; }), save = [];
+    for(let i = 0; i < todo.length; i++){
+      const s = todo[i];
+      try{ const t = await small(s.img); t.sig = s.sig; thumbs.set(s.key, t); embs.delete(s.key); save.push([s.key, t]); }catch(e){ thumbs.delete(s.key); }
+      if(i % 5 === 0){ say('Préparation du stock (une seule fois) ' + (i + 1) + '/' + todo.length + '…'); await tick(); }
+    }
+    if(save.length){ const d = await idb(); if(d) try{ const o = d.transaction('t', 'readwrite').objectStore('t'); save.forEach(([k, v]) => o.put(v, k)); }catch(e){} }
   }
   async function match(im, box, list){
-    const q = pixels(im, P, P, box), ar = box.w / box.h, res = [];
-    let n = 0;
-    for(const s of list){
-      const t = thumbs.get(s.key); if(!t) continue;
-      res.push({key: s.key, id: s.id, ci: s.ci, img: s.img, sim: Math.max(inside(q, ar, t.px, t.ar), inside(t.px, t.ar, q, ar))});
-      if(++n % 25 === 0) await tick();
+    const q = pixels(im, P, P, box), ar = box.w / box.h, have = list.filter(s => thumbs.has(s.key));
+    const both = (t, fast) => Math.max(inside(q, ar, t.px, t.ar, fast), inside(t.px, t.ar, q, ar, fast));
+    // 1) passage rapide sur tout le stock, 2) comparaison fine sur les plus proches
+    const res = [];
+    for(let i = 0; i < have.length; i++){ const s = have[i]; res.push({s, f: both(thumbs.get(s.key), true)}); if(i % 60 === 59) await tick(); }
+    res.sort((a, b) => b.f - a.f);
+    return res.slice(0, 14).map(({s}) => ({key: s.key, id: s.id, ci: s.ci, img: s.img, sim: both(thumbs.get(s.key), false)})).sort((a, b) => b.sim - a.sim);
+  }
+
+  /* ---------- capture d'écran WhatsApp : photos + texte ---------- */
+  const near = (a, i, c, t) => Math.abs(a[i] - c[0]) + Math.abs(a[i + 1] - c[1]) + Math.abs(a[i + 2] - c[2]) < t;
+  const THEMES = [
+    {bubble: [[217, 253, 211], [255, 255, 255]], own: [217, 253, 211], bg: [[245, 241, 235], [239, 234, 226], [232, 222, 208]], t: 34},
+    {bubble: [[0, 92, 75], [20, 77, 55], [32, 44, 51], [36, 38, 38]], own: null, bg: [[11, 20, 26], [18, 27, 33], [22, 23, 23]], t: 22}
+  ];
+  function readChat(im){
+    const W0 = im.naturalWidth || im.width, H0 = im.naturalHeight || im.height;
+    if(H0 / W0 < 1.2) return null;
+    const k = Math.min(1, 1080 / W0), W = Math.round(W0 * k), H = Math.round(H0 * k);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d', {willReadFrequently: true}); cx.drawImage(im, 0, 0, W, H);
+    const a = cx.getImageData(0, 0, W, H).data;
+    // fond de discussion reconnu sur le bord gauche + une bulle quelque part
+    let T = null;
+    for(const th of THEMES){
+      let n = 0, b = 0, m = 0;
+      for(let y = Math.round(H * .15); y < H * .88; y += 5){ n++; if(th.bg.some(c => near(a, (y * W + Math.round(W * .015)) * 4, c, th.t + 6))) b++; for(let x = 0; x < W; x += 24) if(near(a, (y * W + x) * 4, th.own || th.bubble[0], th.t) || (!th.own && near(a, (y * W + x) * 4, th.bubble[1], th.t))) m++; }
+      if(b / n > .7 && m / (n * W / 24) > .02){ T = th; break; }
     }
-    return res.sort((a, b) => b.sim - a.sim);
+    if(!T) return null;
+    const isBub = i => T.bubble.some(c => near(a, i, c, T.t)), isBg = i => T.bg.some(c => near(a, i, c, T.t));
+    const Y0 = Math.round(H * .122), Y1 = Math.round(H * .908);
+    // blocs de 6 px qui ne sont ni fond ni bulle, rétrécis pour séparer les emojis et le texte
+    const S = 6, w = Math.floor(W / S), h = Math.floor((Y1 - Y0) / S), g = new Int32Array((w + 1) * (h + 1));
+    for(let y = 0; y < h; y++){ let r = 0; for(let x = 0; x < w; x++){ let c = 0; for(const [dx, dy] of [[1, 1], [4, 1], [1, 4], [4, 4]]){ const i = ((Y0 + y * S + dy) * W + x * S + dx) * 4; if(!isBub(i) && !isBg(i)) c++; } r += c >= 2 ? 1 : 0; g[(y + 1) * (w + 1) + x + 1] = g[y * (w + 1) + x + 1] + r; } }
+    const sum = (x0, y0, x1, y1) => g[y1 * (w + 1) + x1] - g[y0 * (w + 1) + x1] - g[y1 * (w + 1) + x0] + g[y0 * (w + 1) + x0];
+    const R = 5, seen = new Uint8Array(w * h), core = (x, y) => x >= R && y >= R && x < w - R && y < h - R && sum(x - R, y - R, x + R + 1, y + R + 1) > .93 * (2 * R + 1) ** 2;
+    let boxes = [];
+    for(let y = 0; y < h; y++) for(let x = 0; x < w; x++){
+      if(seen[y * w + x] || !core(x, y)) continue;
+      const b = [x, y, x, y], st = [[x, y]]; seen[y * w + x] = 1;
+      while(st.length){ const [u, v] = st.pop(); b[0] = Math.min(b[0], u); b[1] = Math.min(b[1], v); b[2] = Math.max(b[2], u); b[3] = Math.max(b[3], v);
+        for(const [p, q] of [[u + 1, v], [u - 1, v], [u, v + 1], [u, v - 1]]) if(p >= 0 && q >= 0 && p < w && q < h && !seen[q * w + p] && core(p, q)){ seen[q * w + p] = 1; st.push([p, q]); } }
+      boxes.push([b[0] - R, b[1] - R, b[2] + R + 1, b[3] + R + 1]);
+    }
+    for(let again = true; again;){ again = false; // morceaux d'une même photo
+      for(let i = 0; i < boxes.length && !again; i++) for(let j = i + 1; j < boxes.length && !again; j++){ const p = boxes[i], q = boxes[j]; if(p[0] <= q[2] && q[0] <= p[2] && p[1] <= q[3] && q[1] <= p[3]){ boxes[i] = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[2], q[2]), Math.max(p[3], q[3])]; boxes.splice(j, 1); again = true; } } }
+    const min = W * .17, tiles = [];
+    // photos collées (album) : séparées par une fine ligne de la couleur de la bulle
+    const cut = (x0, y0, x1, y1, depth) => {
+      if(x1 - x0 < min || y1 - y0 < min) return;
+      const line = (n, m, at) => { const o = []; for(let i = 0; i < n; i++){ let c = 0, t = 0; for(let j = 4; j < m - 4; j += 3){ t++; if(isBub(at(i, j)) || isBg(at(i, j))) c++; } if(c / t > .93) o.push(i); } return o; };
+      const go = (l, n) => l.filter(i => i > min * .8 && i < n - min * .8);
+      const vs = go(line(x1 - x0, y1 - y0, (i, j) => ((y0 + j) * W + x0 + i) * 4), x1 - x0);
+      if(vs.length && depth < 4){ cut(x0, y0, x0 + vs[0], y1, depth + 1); cut(x0 + vs[vs.length - 1] + 1, y0, x1, y1, depth + 1); return; }
+      const hs = go(line(y1 - y0, x1 - x0, (i, j) => ((y0 + i) * W + x0 + j) * 4), y1 - y0);
+      if(hs.length && depth < 4){ cut(x0, y0, x1, y0 + hs[0], depth + 1); cut(x0, y0 + hs[hs.length - 1] + 1, x1, y1, depth + 1); return; }
+      tiles.push({x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k});
+    };
+    boxes.forEach(b => { const x0 = b[0] * S, x1 = Math.min(W, b[2] * S), y0 = Y0 + b[1] * S, y1 = Y0 + b[3] * S; if(sum(Math.max(0, b[0]), Math.max(0, b[1]), Math.min(w, b[2]), Math.min(h, b[3])) > .5 * (b[2] - b[0]) * (b[3] - b[1])) cut(x0, y0, x1, y1, 0); });
+    tiles.sort((p, q) => Math.abs(p.y - q.y) > 40 ? p.y - q.y : p.x - q.x);
+
+    // bulles de texte : recopiées à gauche sur fond gris (le relais lit les bulles grises de gauche)
+    const rows2 = []; let s0 = -1;
+    for(let y = Y0; y <= Y1; y++){
+      let c = 0; if(y < Y1) for(let x = 0; x < W; x += 4) if(isBub((y * W + x) * 4)) c++;
+      const on = c > W / 4 * .2 && !tiles.some(t => y > t.y * k + 3 && y < (t.y + t.h) * k - 3);
+      if(on && s0 < 0) s0 = y;
+      if(!on && s0 >= 0){ if(y - s0 > W * .085) rows2.push([s0, y]); s0 = -1; }
+    }
+    const bubbles = rows2.map(([y0, y1]) => {
+      let x0 = W, x1 = 0, ye = 0, n = 0;
+      for(let y = y0; y < y1; y += 3) for(let x = 0; x < W; x += 3){ const i = (y * W + x) * 4; if(isBub(i)){ x0 = Math.min(x0, x); x1 = Math.max(x1, x); } n++; if(a[i] > 200 && a[i + 1] > 120 && a[i + 2] < 110) ye++; }
+      return {x0, x1, y0, y1, emoji: ye / n > .06};
+    }).filter(b => !b.emoji && b.x1 - b.x0 > W * .2);
+    let text = null;
+    if(bubbles.length){
+      const out = document.createElement('canvas'), pad = 14; out.width = W; out.height = bubbles.reduce((t, b) => t + b.y1 - b.y0 + pad, pad);
+      const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height);
+      let y = pad;
+      bubbles.forEach(b => {
+        const bw = b.x1 - b.x0, bh = b.y1 - b.y0, d = cx.getImageData(b.x0, b.y0, bw, bh), p = d.data;
+        for(let i = 0; i < p.length; i += 4){ let v = .3 * p[i] + .59 * p[i + 1] + .11 * p[i + 2]; if(T.t < 30) v = 255 - v; v = Math.min(236, v); p[i] = p[i + 1] = p[i + 2] = v; }
+        o.putImageData(d, 8, y); y += bh + pad;
+      });
+      text = out.toDataURL('image/jpeg', .9);
+    }
+    return {tiles, text, bubbles: bubbles.length};
+  }
+  window.chatTextImage = async file => { const u = URL.createObjectURL(file); try{ const c = readChat(await load(u)); return c && c.text; }catch(e){ return null; }finally{ URL.revokeObjectURL(u); } };
+  async function readText(img, say){
+    const ta = document.getElementById('text-import'), go = document.getElementById('text-import-btn');
+    if(!ta || !go || pickerMode === 'editOrder') return '';
+    if(!window.zrCall) return '⚠️ Texte non lu : relais ZR non configuré.';
+    if(ta.value.trim()) return '';                      // un message est déjà collé : on n'y touche pas
+    let j = null; try{ j = await window.zrCall('/ocr', {image: img}); }catch(e){}
+    if(!j || !j.ok || !j.text) return '⚠️ Texte illisible : collez le message.';
+    if(ta.value.trim()) return '';
+    ta.value = String(j.text).trim(); go.click();
+    return '📝 Infos client remplies : vérifiez le téléphone.';
   }
   // photo différente du même modèle : reconnaissance IA déjà utilisée par la recherche visuelle → propositions seulement
   async function matchAi(im, box, list, say){
@@ -141,22 +262,45 @@
         r.cands.map((c, j) => {
           const inf = cartLineInfo(c.key) || {name: '', price: 0}, stock = getAvailableStock(c.id, c.ci);
           return `<button type="button" class="${r.sel === c.key ? 'on' : ''}" data-r="${i}" data-c="${j}" ${stock <= 0 && r.sel !== c.key ? 'disabled' : ''}><img src="${escapeHtml(c.img)}" alt=""><b>${escapeHtml(inf.name)}</b><small>${stock > 0 ? Number(inf.price).toFixed(0) + ' DA' : 'Rupture'}</small></button>`;
-        }).join('') + '</div></div></div>';
+        }).join('') + '</div>' + (r.state === 'done' && !r.sel && !r.sure && !r.ai ? `<button type="button" class="opx-ai" data-ai="${i}">🔍 Chercher des modèles ressemblants (plus lent)</button>` : '') + '</div></div>';
     }).join('');
+    w.querySelectorAll('button[data-ai]').forEach(b => b.onclick = () => more(rows[+b.dataset.ai]));
     w.querySelectorAll('button[data-r]').forEach(b => b.onclick = () => { const r = rows[+b.dataset.r]; pick(r, r.cands[+b.dataset.c]); render(); });
   }
-  function reset(){ token++; rows.forEach(r => URL.revokeObjectURL(r.url)); rows = []; busy = false; render(); const s = document.getElementById('op-status'); if(s) s.textContent = ''; const b = document.getElementById('op-btn'); if(b) b.disabled = false; }
+  function reset(){ token++; rows = []; busy = false; render(); const s = document.getElementById('op-status'); if(s) s.textContent = ''; const b = document.getElementById('op-btn'); if(b) b.disabled = false; }
 
+  const cropUrl = (im, b) => { const c = document.createElement('canvas'), k = Math.min(1, 260 / b.w); c.width = Math.max(1, Math.round(b.w * k)); c.height = Math.max(1, Math.round(b.h * k)); c.getContext('2d').drawImage(im, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height); return c; };
+  const crop = (im, b) => { const c = document.createElement('canvas'), k = Math.min(1, 700 / b.w); c.width = Math.round(b.w * k); c.height = Math.round(b.h * k); c.getContext('2d').drawImage(im, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height); return c; };
+  async function more(r){
+    if(busy) return;
+    const my = token, say = t => { if(my === token) document.getElementById('op-status').textContent = t; };
+    busy = true; r.ai = true; render();
+    try{ const l = await matchAi(r.im, r.box, stockPhotos(), say); if(my !== token) return;
+      l.forEach(a => { if(r.cands.length < 3 && !r.cands.some(c => c.key === a.key)) r.cands.push(a); }); say(r.cands.length ? 'Choisissez le bon modèle.' : 'Aucun modèle ressemblant.'); }
+    catch(e){ r.ai = false; say('Recherche impossible : vérifiez la connexion.'); }
+    finally{ if(my === token){ busy = false; render(); } }
+  }
   async function run(files){
     if(busy || !files.length) return;
     const my = ++token, live = () => my === token;
     busy = true;
     const btn = document.getElementById('op-btn'), stEl = document.getElementById('op-status');
     const say = t => { if(live()) stEl.textContent = t; };
-    btn.disabled = true;
-    const fresh = files.slice(0, MAX).map(f => ({url: URL.createObjectURL(f), state: 'wait', cands: [], sel: null, sure: false}));
-    rows = rows.concat(fresh); render();
+    btn.disabled = true; say('Lecture des photos…');
     try{
+      const fresh = []; let txt = null, texts = 0;
+      for(const f of files.slice(0, MAX)){
+        const u = URL.createObjectURL(f);
+        try{
+          const im = await load(u), chat = readChat(im);
+          const parts = chat ? chat.tiles.map(b => crop(im, b)) : [crop(im, {x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight})];
+          parts.forEach(c => fresh.push({im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false}));
+          if(chat && chat.text){ texts++; if(!txt) txt = chat.text; }
+        }catch(e){ console.warn('photo commande', e); }finally{ URL.revokeObjectURL(u); }
+      }
+      if(!live()) return;
+      rows = rows.concat(fresh); render();
+      const reading = txt ? readText(txt) : Promise.resolve('');   // en même temps que les photos
       if(!products.length) await loadProducts();
       const list = stockPhotos();
       await prepareStock(list, say);
@@ -164,22 +308,18 @@
         if(!live()) return;
         const r = fresh[i]; say('Photo ' + (i + 1) + '/' + fresh.length + '…');
         try{
-          const im = await load(r.url), box = photoBox(im), m = await match(im, box, list);
+          r.box = photoBox(r.im); const m = await match(r.im, r.box, list);
           if(!live()) return;
-          const top = m[0];
-          r.cands = m.filter(x => x.sim >= MAYBE).slice(0, 3);
-          r.sure = isSure(m);
-          if(r.sure) r.cands = [top];
-          else{
-            try{ const ai = await matchAi(im, box, list, say); if(!live()) return; ai.forEach(a => { if(r.cands.length < 3 && !r.cands.some(c => c.key === a.key)) r.cands.push(a); }); }catch(e){ /* hors ligne : on garde la comparaison directe */ }
-          }
-          if(!live()) return;
-          if(r.sure && getAvailableStock(top.id, top.ci) > 0) pick(r, top);
+          r.sure = isSure(m); r.cands = r.sure ? [m[0]] : m.filter(x => x.sim >= MAYBE).slice(0, 3);
+          if(r.sure && getAvailableStock(m[0].id, m[0].ci) > 0) pick(r, m[0]);
         }catch(e){ console.warn('photo commande', e); }
-        r.state = 'done'; render();
+        r.state = 'done'; render(); await tick();
       }
       const ok = fresh.filter(r => r.sel).length, left = fresh.length - ok;
-      say(ok + ' article' + (ok > 1 ? 's' : '') + ' ajouté' + (ok > 1 ? 's' : '') + (left ? ' · ' + left + ' à choisir' : '') + (files.length > MAX ? ' · ' + MAX + ' photos maximum à la fois' : '') + '. Vérifiez avant d\'enregistrer.');
+      const sum = ok + ' article' + (ok > 1 ? 's' : '') + ' ajouté' + (ok > 1 ? 's' : '') + (left ? ' · ' + left + ' à choisir' : '') + (files.length > MAX ? ' · ' + MAX + ' photos maximum à la fois' : '') + '. ';
+      if(txt) say(sum + '⏳ Lecture du texte…');
+      const t = await reading;
+      say(sum + t + (texts > 1 ? ' Texte de la 1re capture seulement.' : '') + ' Vérifiez avant d\'enregistrer.');
     }catch(e){ console.error(e); say('Erreur pendant l\'analyse : réessayez.'); }
     finally{ if(live()){ busy = false; btn.disabled = false; } }
   }
@@ -187,7 +327,7 @@
   function install(){
     const folders = document.getElementById('orderCatFolders'); if(!folders || document.getElementById('op-box')) return;
     const box = document.createElement('div'); box.id = 'op-box';
-    box.innerHTML = '<button type="button" id="op-btn">🖼️ Photos de la commande<small>Les articles s\'ajoutent tout seuls au panier</small></button><input type="file" id="op-file" accept="image/*" multiple hidden><div id="op-status" role="status"></div><div id="op-rows"></div>';
+    box.innerHTML = '<button type="button" id="op-btn">🖼️ Photos de la commande<small>Photos ou capture WhatsApp : articles + infos client</small></button><input type="file" id="op-file" accept="image/*" multiple hidden><div id="op-status" role="status"></div><div id="op-rows"></div>';
     folders.insertAdjacentElement('beforebegin', box);
     const fi = document.getElementById('op-file');
     document.getElementById('op-btn').onclick = () => fi.click();
@@ -203,13 +343,16 @@
       .opx-st{font-size:13.5px;font-weight:800;margin-bottom:6px;} .opx-c{display:flex;gap:8px;}
       .opx-c button{flex:1 1 0;max-width:110px;min-width:0;border:2px solid transparent;border-radius:10px;padding:3px;background:rgba(128,128,128,.13);color:inherit;font:inherit;text-align:left;cursor:pointer;}
       .opx-c button.on{border-color:#1f9d55;} .opx-c button:disabled{opacity:.5;}
+      .opx-ai{margin-top:8px;border:0;border-radius:10px;padding:9px 10px;background:rgba(168,61,141,.14);color:inherit;font:inherit;font-size:12.5px;font-weight:700;}
       .opx-c img{width:100%;height:76px;object-fit:cover;border-radius:7px;display:block;}
       .opx-c b{display:block;font-size:12px;line-height:1.25;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .opx-c small{font-size:12px;}`;
     document.head.appendChild(st);
+    // le stock se prépare en arrière-plan dès l'ouverture de « Nouvelle commande »
+    const nb = document.getElementById('btn-new-order'); if(nb) nb.addEventListener('click', () => setTimeout(() => { if(products.length) prepareStock(stockPhotos(), () => {}); }, 1200));
     // commande enregistrée ou annulée → on repart à zéro
     const home = window.showOrdersHome;
     if(typeof home === 'function') window.showOrdersHome = function(){ reset(); return home.apply(this, arguments); };
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
-  window.orderPhotos = {run, reset, _match: async (url) => { const im = await load(url), l = stockPhotos(); await prepareStock(l, () => {}); const b = photoBox(im); const m = await match(im, b, l); return {box: b, sure: isSure(m), top: m.slice(0, 3).map(x => [x.key, +x.sim.toFixed(3)])}; }};
+  window.orderPhotos = {run, reset, _chat: async u => readChat(await load(u)), _match: async (url) => { const im = await load(url), l = stockPhotos(); await prepareStock(l, () => {}); const b = photoBox(im); const m = await match(im, b, l); return {box: b, sure: isSure(m), top: m.slice(0, 3).map(x => [x.key, +x.sim.toFixed(3)])}; }};
 })();
