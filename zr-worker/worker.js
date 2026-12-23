@@ -736,6 +736,8 @@ async function pushTick(){
       body: out.slice(0, 4).join(' • ') + (out.length > 4 ? ' +' + (out.length - 4) : '') + ' — plus de stock', kind: 'rupture'});
   }
   const stock = {}; Object.entries(now).forEach(([k, v]) => stock[k] = v.q);
+  // 🌐 une quantité a changé → le site WordPress se met à jour tout de suite (sinon il le fait seul toutes les 10 min)
+  if(prev && Object.keys(now).length && (Object.keys(stock).length !== Object.keys(prev).length || Object.keys(stock).some(k => stock[k] !== prev[k]))) await wooCall('/stock').catch(() => {});
   // 2) nouvelles commandes depuis le dernier passage
   let lastOrderAt = st.lastOrderAt || new Date().toISOString();
   if(st.lastOrderAt){
@@ -748,7 +750,7 @@ async function pushTick(){
       const rows = (await r.json()).filter(x => x.document).map(x => ({...fromFs({mapValue: {fields: x.document.fields || {}}}), _id: x.document.name.split('/').pop()}));
       rows.forEach(o => {
         const c = o.customer || {};
-        items.push({id: 'o-' + o._id, title: o.source === 'shopify' ? '🛍️ Nouvelle commande du site' : '🛍️ Nouvelle commande',
+        items.push({id: 'o-' + o._id, title: o.source === 'shopify' || o.source === 'site' ? '🛍️ Nouvelle commande du site' : '🛍️ Nouvelle commande',
           body: (c.name || 'Cliente') + (c.wilaya ? ' (' + c.wilaya + ')' : '') + ' — ' + Math.round(Number(o.total) || 0) + ' DA' + (o.createdBy ? ' · par ' + o.createdBy : ''), kind: 'order'});
         if(o.createdAt > lastOrderAt) lastOrderAt = o.createdAt;
       });
@@ -1304,6 +1306,162 @@ async function botCatalog(req){
     catalog: SITE + (key ? '?c=' + encodeURIComponent(key) : ''), items});
 }
 
+/* ======================================================================
+   🌐 Site WordPress (aavetements.com) ⇄ Atelier Stock
+   - Le site annonce une commande : POST /woo/order {id, tok}. On ne croit PAS ce message : le relais va lire
+     la commande sur le site lui-même (tok = jeton secret propre à chaque commande), donc aucun mot de passe à garder.
+   - Commande active → commande « Site web — à confirmer » ici + stock retiré, en une seule transaction (jamais deux fois).
+   - Commande annulée sur le site → stock remis et commande retirée, sauf si le colis est déjà chez ZR.
+   - Le stock change ici → le site est prévenu tout de suite (POST /stock).
+   ====================================================================== */
+const WOO_API = 'https://aavetements.com/wp-json/aa/v1';
+const FS_BASE = FS.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
+async function wooCall(path, body){
+  const r = await rawFetch(WOO_API + path, {method: 'POST', headers: {'Content-Type': 'application/json', 'User-Agent': 'AtelierStock/1.0'}, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(25000)});
+  let j = null; try{ j = await r.json(); }catch(e){}
+  return {ok: r.ok, status: r.status, j: j || {}};
+}
+async function fsTx(method, body){
+  const r = await fetch(`${FS}:${method}?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if(!r.ok){ const e = new Error('Firestore ' + method + ' ' + r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+// une photo de travail de la transaction : documents bruts (types Firestore gardés tels quels)
+async function fsTxRead(tx, paths){
+  const rows = paths.length ? await fsTx('batchGet', {documents: paths.map(p => FS_BASE + '/' + p), transaction: tx}) : [];
+  const out = {}; rows.forEach(x => { if(x.found) out[x.found.name.slice(FS_BASE.length + 1)] = x.found.fields || {}; });
+  return out;
+}
+const fsNum = v => Number(fromFs(v)) || 0;
+// pièces d'un produit : vitrine (ci = null) + couleurs ; k = même clé que stockLight et que le catalogue
+function wooPieces(pid, f){
+  const mk = (x, ci) => ({ci, f: x, k: String(fromFs(x.code) || (pid + '-' + (ci === null ? 0 : ci + 1))), qty: fsNum(x.qty)});
+  const cols = (f.colors && f.colors.arrayValue && f.colors.arrayValue.values) || [];
+  return [mk(f, null), ...cols.map((c, i) => c && c.mapValue ? mk(c.mapValue.fields || (c.mapValue.fields = {}), i) : null).filter(Boolean)];
+}
+function wooMove(piece, d){   // d < 0 : vendu ; d > 0 : remis
+  const n = Math.max(0, piece.qty + d);
+  piece.f.qty = {integerValue: String(Math.round(n))};
+  if(n <= 0 && piece.qty > 0){ piece.f.outAt = {integerValue: String(Date.now())}; piece.f.outBy = {stringValue: 'Site web'}; }
+  if(n > 0){ delete piece.f.outAt; delete piece.f.outBy; }
+  piece.qty = n;
+}
+// les 11 nouvelles wilayas : ZR et l'app rangent encore leurs communes dans l'ancienne
+const WOO_NEW_W = {59: 3, 60: 5, 61: 7, 62: 12, 63: 13, 64: 14, 65: 17, 66: 17, 67: 26, 68: 28, 69: 32};
+
+async function wooApply(o){
+  const id = 'w' + o.id, recPath = 'wooOrders/' + o.id, ordPath = 'orders/' + id;
+  const tx = (await fsTx('beginTransaction', {options: {readWrite: {}}})).transaction;
+  let done = false;
+  try{
+    const lines = Array.isArray(o.lines) ? o.lines : [];
+    const base = await fsTxRead(tx, [recPath, ordPath, 'meta/stockLight', ...(lines.some(l => l.pack) ? ['meta/packs'] : [])]);
+    const rec = fromFs({mapValue: {fields: base[recPath] || {}}}), order = base[ordPath] ? fromFs({mapValue: {fields: base[ordPath]}}) : null;
+    const writes = [], set = (path, fields, mask) => writes.push({update: {name: FS_BASE + '/' + path, fields}, ...(mask ? {updateMask: {fieldPaths: mask}} : {})});
+    const setRec = state => set(recPath, toFs({state, at: new Date().toISOString()}).mapValue.fields);
+    const docs = {}, moved = new Map();
+    const load = async ids => { const need = [...new Set(ids)].filter(x => x && /^[\w-]{1,80}$/.test(x) && !(x in docs)); const got = await fsTxRead(tx, need.map(x => 'products/' + x)); need.forEach(x => { docs[x] = got['products/' + x] || null; }); };
+    const move = (pid, piece, d) => { wooMove(piece, d); const m = moved.get(pid) || {main: false, col: false, q: {}}; m[piece.ci === null ? 'main' : 'col'] = true; m.q[piece.k] = piece.qty; moved.set(pid, m); };
+    const flush = () => {   // produits touchés + stockLight (le site et le catalogue lisent ce document)
+      const light = base['meta/stockLight']; let data = null; try{ data = JSON.parse(fromFs(light.data)); }catch(e){}
+      moved.forEach((m, pid) => {
+        const f = docs[pid], out = {}, mask = [];
+        if(m.main) ['qty', 'outAt', 'outBy'].forEach(k => { mask.push(k); if(f[k]) out[k] = f[k]; });
+        if(m.col){ mask.push('colors'); out.colors = f.colors; }
+        set('products/' + pid, out, mask);
+        const it = data && data.items && data.items[pid]; if(it) (it.pieces || []).forEach(x => { if(String(x.k) in m.q) x.q = m.q[String(x.k)]; });
+      });
+      if(moved.size && data) set('meta/stockLight', toFs({data: JSON.stringify(data), updated: Date.now()}).mapValue.fields, ['data', 'updated']);
+    };
+    const commit = async state => { await fsTx('commit', {writes, transaction: tx}); done = true; return {state, changed: moved.size > 0}; };
+
+    if(!o.active){
+      if(rec.state !== 'in' && rec.state !== 'zr') { setRec('out'); return await commit('out'); }
+      if(order && order.zr && order.zr.parcelId){   // déjà chez ZR : on ne touche à rien, on le signale seulement
+        set(ordPath, toFs({siteCancelled: true}).mapValue.fields, ['siteCancelled']); setRec('zr'); return await commit('zr');
+      }
+      if(order){   // absente = déjà supprimée dans l'app, qui a remis le stock elle-même
+        await load((order.items || []).map(i => i.productId));
+        (order.items || []).forEach(it => {
+          const f = docs[it.productId]; if(!f) return;
+          const ps = wooPieces(it.productId, f), ci = it.colorIndex === undefined ? null : it.colorIndex;
+          const p = ps.find(x => it.code && x.k === String(it.code)) || ps.find(x => x.ci === ci);
+          if(p) move(it.productId, p, Number(it.qty) || 0);
+        });
+        flush(); writes.push({delete: FS_BASE + '/' + ordPath});
+      }
+      setRec('out'); return await commit('out');
+    }
+
+    if(rec.state === 'in' || rec.state === 'zr') return {state: 'in', changed: false};
+    const packs = base['meta/packs'] ? (fromFs({mapValue: {fields: base['meta/packs']}}).list || []) : [];
+    const packIds = l => { const pk = packs.find(x => x && x.id === l.aa); return pk ? [...new Set((pk.items || []).map(i => i && i.productId).filter(Boolean))] : []; };
+    await load(lines.flatMap(l => l.pack ? packIds(l) : [l.aa]));
+    const items = [], notes = [], size = String(o.size || '').slice(0, 20), sfx = size ? ' — ' + size : '';
+    if(size) notes.push('Taille : ' + size);
+    if(o.note) notes.push(String(o.note).slice(0, 300));
+    const add = (pid, piece, qty, price, extra) => {
+      const f = docs[pid], c = piece.ci === null ? null : piece.f, name = String(fromFs(f.name) || '');
+      const cost = c && c.cost && fromFs(c.cost) !== null && fromFs(c.cost) !== '' ? fsNum(c.cost) : fsNum(f.cost);
+      const label = name + (piece.ci === null ? '' : '#' + (piece.ci + 1));
+      if(piece.qty < qty) notes.push('⚠️ ' + label + ' : il restait ' + piece.qty + ' en stock pour ' + qty + ' commandée(s)');
+      move(pid, piece, -qty);
+      items.push({productId: pid, ...(piece.ci === null ? {} : {colorIndex: piece.ci}), code: piece.k, name: label + sfx, price, cost, qty, img: String(fromFs(piece.f.img) || fromFs(f.img) || ''), ...extra});
+    };
+    for(const l of lines){
+      const qty = Math.max(1, Math.round(Number(l.qty) || 1)), total = Number(l.total) || 0;
+      if(l.pack){
+        const ids = packIds(l).filter(x => docs[x]);
+        if(ids.length){
+          const each = Math.round(total / qty / ids.length);
+          ids.forEach((pid, i) => {   // couleur pas encore choisie par la cliente : celle qui a le plus de stock, à corriger à l'appel
+            const p = wooPieces(pid, docs[pid]).reduce((a, b) => b.qty > a.qty ? b : a);
+            add(pid, p, qty, i === ids.length - 1 ? Math.round(total / qty) - each * (ids.length - 1) : each, {pack: String(l.name || 'Pack'), packId: String(l.aa)});
+          });
+          notes.push('📦 ' + String(l.name || 'Pack') + ' : couleurs mises automatiquement, à demander à la cliente puis corriger avec « Modifier »');
+          continue;
+        }
+      }else if(docs[l.aa]){
+        const p = wooPieces(l.aa, docs[l.aa]).find(x => x.k === String(l.code));
+        if(p){ add(l.aa, p, qty, Math.round(total / qty), {}); continue; }
+      }
+      notes.push('⚠️ ' + String(l.name || 'Article') + ' : introuvable dans le stock, à retirer à la main');
+      items.push({productId: '', code: String(l.code || ''), name: String(l.name || 'Article') + sfx, price: Math.round(total / qty), cost: 0, qty, img: ''});
+    }
+    if(o.dup) notes.push('⚠️ Même numéro déjà utilisé pour une commande récente du site');
+    if(o.risky) notes.push('⚠️ Ce numéro a déjà refusé des colis');
+    const w = Number(o.wilaya) || 0, parent = WOO_NEW_W[w], costTotal = items.reduce((t, i) => t + i.cost * i.qty, 0), now = new Date().toISOString(), total = Math.round(Number(o.total) || 0);
+    flush();
+    set(ordPath, toFs({
+      id, customer: {name: String(o.name || 'Cliente site').slice(0, 120), phone: String(o.phone || ''), phone2: String(o.phone2 || ''), wilaya: parent ? WILAYAS[parent - 1] : String(o.wilayaName || ''), wilayaCode: parent || w,
+        commune: String(o.commune || ''), address: String(o.address || '').slice(0, 300), deliveryType: o.type === 'desk' ? 'stopdesk' : 'domicile'},
+      items, total, costTotal, profit: total - costTotal, createdAt: now, createdBy: 'Site web', deferred: false, deferredDate: '',
+      ...(notes.length ? {note: notes.join('\n'), noteBy: 'Site web', noteAt: now} : {}),
+      source: 'site', toConfirm: true, site: {id: Number(o.id), name: '#' + o.number, total, shipping: Math.round(Number(o.shipping) || 0)}
+    }).mapValue.fields);
+    setRec('in');
+    return await commit('in');
+  }finally{ if(!done) await fsTx('rollback', {transaction: tx}).catch(() => {}); }
+}
+async function wooSync(id, tok){
+  const r = await wooCall('/order', {id, tok});
+  if(!r.ok || !r.j.order || Number(r.j.order.id) !== id) throw new Error('commande illisible (' + r.status + ')');
+  let res = null;
+  for(let i = 0; !res; i++){
+    try{ res = await wooApply(r.j.order); }
+    catch(e){ if(i >= 4 || ![409, 429, 500, 503].includes(e.status)) throw e; await new Promise(z => setTimeout(z, 300 * (i + 1) + Math.random() * 300)); }
+  }
+  await wooCall('/ack', {id, tok, state: res.state});
+  if(res.changed) await pushTick();   // 🔔 téléphones prévenus tout de suite
+  return res;
+}
+async function wooOrder(req, ctx){
+  const b = await req.json().catch(() => ({})), id = Number(b.id);
+  if(!Number.isInteger(id) || id <= 0 || !/^[A-Za-z0-9]{24,64}$/.test(b.tok || '')) return json({ok: false}, 400);
+  ctx.waitUntil(wooSync(id, b.tok).catch(e => console.log('woo', id, e.message)));   // si ça rate, le site réessaie toutes les 10 min
+  return json({ok: true}, 202);
+}
+
 export default {
   async fetch(req, env, ctx){
     if(env.FCM_SA) FCM_SA = env.FCM_SA;
@@ -1332,6 +1490,7 @@ export default {
     }
     if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
+    if(path === '/woo/order' && req.method === 'POST') return wooOrder(req, ctx);
     if(path === '/tg/status') return json(await tgStatus(env));
     if(path === '/tg/webhook'){ try{ return await tgWebhook(req, env, ctx); }catch(e){ return json({ok: false}, 500); } }
     if(path === '/tg/file' && req.method === 'POST'){ try{ return await tgFile(req, env); }catch(e){ return json({ok: false, error: 'photo indisponible'}, 502); } }
@@ -1642,6 +1801,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
       if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; cronStat = {}; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length, ...cronStat}; });
       await step('push', async () => { const n = pushNrp.length; await pushTick(); return {nrp: n, fcm: fcmLast}; });
+      if(zrTurn) await step('site', async () => (await wooCall('/stock')).status);   // réveille aussi les tâches du site (pas besoin de visiteurs)
       // 23:59 en Algérie = 22:59 UTC
       if(summary) await step('summary', () => dailySummary(false));
       log.subreq = subreq;

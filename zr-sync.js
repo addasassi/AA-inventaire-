@@ -109,6 +109,7 @@
   }
   function badge(o){
     if(o && o.source === 'shopify' && !o.zr) return '<div class="zr-badges"><div class="zr-badge" style="color:#5b2a86;background:#efe3fb">🛍️ Site Shopify — à confirmer</div></div>';
+    if(o && o.source === 'site' && !o.zr) return '<div class="zr-badges"><div class="zr-badge" style="color:#5b2a86;background:#efe3fb">🌐 Site web ' + esc((o.site && o.site.name) || '') + ' — à confirmer</div></div>';
     if(o && o.customer && o.customer.deliveryType === 'main' && !(o.zr && o.zr.parcelId)){
       const planned = o.deferred && o.deferredDate && !o.handDone;
       return planned
@@ -118,7 +119,7 @@
     const i = info(o);
     if(!i) return '';
     const t = o.zr.tracking ? `<div class="zr-badge" style="color:#111;background:#FFCC00;font-family:monospace;font-weight:800">${esc(o.zr.tracking)}</div>` : '';
-    return `<div class="zr-badges"><div class="zr-badge" style="color:${i[2]};background:${i[3]}">${i[0]} ${esc(i[1])}</div>${t}${sitBadge(o)}</div>`;
+    return `<div class="zr-badges"><div class="zr-badge" style="color:${i[2]};background:${i[3]}">${i[0]} ${esc(i[1])}</div>${t}${sitBadge(o)}${o.siteCancelled ? '<div class="zr-badge" style="color:#fff;background:#a4483f">🌐 Annulée sur le site</div>' : ''}</div>`;
   }
 
   let detailId = null;
@@ -135,7 +136,7 @@
     if(!relay){ el.innerHTML = ''; return; }
     if(!z && o.swap){ el.innerHTML = ''; return; }   // 🔁 swap fait : part avec un autre colis, rien à envoyer
     if(!z){
-      el.innerHTML = `<div class="zr-box"><div class="zr-h"><span class="zr-mark">ZR</span> ZR Express</div><div class="zr-sub">${o.source === 'shopify' ? '🛍️ Commande du site ' + esc((o.shopify && o.shopify.name) || '') + ' — appelez la cliente pour confirmer (vérifiez la wilaya, la commune' + (o.customer && o.customer.deliveryType === 'stopdesk' ? ' et le bureau Stop desk' : '') + '), puis envoyez.' + (o.shopify && o.shopify.shipping ? '<br>Livraison payée sur le site : ' + Math.round(o.shopify.shipping) + ' DA · total site : ' + Math.round(o.shopify.total) + ' DA' : '') : 'Commande pas envoyée à ZR.'}</div>
+      el.innerHTML = `<div class="zr-box"><div class="zr-h"><span class="zr-mark">ZR</span> ZR Express</div><div class="zr-sub">${o.source === 'site' ? '🌐 Commande du site ' + esc((o.site && o.site.name) || '') + ' — appelez la cliente pour confirmer' + (o.customer && o.customer.deliveryType === 'stopdesk' ? ', choisissez le bureau Stop desk avec « Modifier »' : '') + ', puis envoyez.<br>Livraison comprise dans le total : ' + Math.round((o.site && o.site.shipping) || 0) + ' DA' : o.source === 'shopify' ? '🛍️ Commande du site ' + esc((o.shopify && o.shopify.name) || '') + ' — appelez la cliente pour confirmer (vérifiez la wilaya, la commune' + (o.customer && o.customer.deliveryType === 'stopdesk' ? ' et le bureau Stop desk' : '') + '), puis envoyez.' + (o.shopify && o.shopify.shipping ? '<br>Livraison payée sur le site : ' + Math.round(o.shopify.shipping) + ' DA · total site : ' + Math.round(o.shopify.total) + ' DA' : '') : 'Commande pas envoyée à ZR.'}</div>
         <button class="zr-btn" data-zr="send">Envoyer à ZR Express</button></div>`;
     }else{
       const i = info(o);
