@@ -14,7 +14,7 @@
 (function(){
   const G = 16, P = 48;                       // grille de comparaison / taille des vignettes du stock
   const SURE = 0.86, GAP = 0.05, MAYBE = 0.6; // sûr / écart avec le 2e / à proposer
-  const MAX = 10;
+  const MAX = 20;
   const thumbs = new Map();                   // clé → {src, px} (vignettes du stock déjà préparées)
   const embs = new Map();
   let rows = [], busy = false, token = 0;
@@ -149,9 +149,10 @@
     // fond de discussion reconnu sur le bord gauche + une bulle quelque part
     let T = null;
     for(const th of THEMES){
-      let n = 0, b = 0, m = 0;
-      for(let y = Math.round(H * .15); y < H * .88; y += 5){ n++; if(th.bg.some(c => near(a, (y * W + Math.round(W * .015)) * 4, c, th.t + 6))) b++; for(let x = 0; x < W; x += 24) if(near(a, (y * W + x) * 4, th.own || th.bubble[0], th.t) || (!th.own && near(a, (y * W + x) * 4, th.bubble[1], th.t))) m++; }
-      if(b / n > .7 && m / (n * W / 24) > .02){ T = th; break; }
+      let n = 0, b = 0, m = 0, v = 0;
+      for(let y = Math.round(H * .15); y < H * .88; y += 5){ n++; if(th.bg.some(c => near(a, (y * W + Math.round(W * .015)) * 4, c, th.t + 6))) b++; for(let x = 0; x < W; x += 24) if(near(a, (y * W + x) * 4, th.own || th.bubble[0], th.t) || (!th.own && near(a, (y * W + x) * 4, th.bubble[1], th.t))) m++; if(th.own) for(let x = 3; x < W; x += 7) if(near(a, (y * W + x) * 4, th.own, 20)) v++; }
+      // discussion pleine de photos : il ne reste que le mince cadre vert des bulles
+      if((b / n > .7 && m / (n * W / 24) > .02) || (b / n > .85 && v / (n * W / 7) > .003)){ T = th; break; }
     }
     if(!T) return null;
     const isBub = i => T.bubble.some(c => near(a, i, c, T.t)), isBg = i => T.bg.some(c => near(a, i, c, T.t));
@@ -176,11 +177,12 @@
     const cut = (x0, y0, x1, y1, depth) => {
       if(x1 - x0 < min || y1 - y0 < min) return;
       const line = (n, m, at) => { const o = []; for(let i = 0; i < n; i++){ let c = 0, t = 0; for(let j = 4; j < m - 4; j += 3){ t++; if(isBub(at(i, j)) || isBg(at(i, j))) c++; } if(c / t > .93) o.push(i); } return o; };
+      const endOf = l => { let e = l[0]; for(const i of l) if(i - e <= 4) e = i; return e; };   // fin de la 1re séparation seulement
       const go = (l, n) => l.filter(i => i > min * .8 && i < n - min * .8);
       const vs = go(line(x1 - x0, y1 - y0, (i, j) => ((y0 + j) * W + x0 + i) * 4), x1 - x0);
-      if(vs.length && depth < 4){ cut(x0, y0, x0 + vs[0], y1, depth + 1); cut(x0 + vs[vs.length - 1] + 1, y0, x1, y1, depth + 1); return; }
+      if(vs.length && depth < 12){ cut(x0, y0, x0 + vs[0], y1, depth + 1); cut(x0 + endOf(vs) + 1, y0, x1, y1, depth + 1); return; }
       const hs = go(line(y1 - y0, x1 - x0, (i, j) => ((y0 + i) * W + x0 + j) * 4), y1 - y0);
-      if(hs.length && depth < 4){ cut(x0, y0, x1, y0 + hs[0], depth + 1); cut(x0, y0 + hs[hs.length - 1] + 1, x1, y1, depth + 1); return; }
+      if(hs.length && depth < 12){ cut(x0, y0, x1, y0 + hs[0], depth + 1); cut(x0, y0 + endOf(hs) + 1, x1, y1, depth + 1); return; }
       tiles.push({x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k});
     };
     boxes.forEach(b => { const x0 = b[0] * S, x1 = Math.min(W, b[2] * S), y0 = Y0 + b[1] * S, y1 = Y0 + b[3] * S; if(sum(Math.max(0, b[0]), Math.max(0, b[1]), Math.min(w, b[2]), Math.min(h, b[3])) > .5 * (b[2] - b[0]) * (b[3] - b[1])) cut(x0, y0, x1, y1, 0); });
@@ -214,16 +216,19 @@
     return {tiles, text, bubbles: bubbles.length};
   }
   window.chatTextImage = async file => { const u = URL.createObjectURL(file); try{ const c = readChat(await load(u)); return c && c.text; }catch(e){ return null; }finally{ URL.revokeObjectURL(u); } };
-  async function readText(img, say){
+  async function readText(imgs){
     const ta = document.getElementById('text-import'), go = document.getElementById('text-import-btn');
     if(!ta || !go || pickerMode === 'editOrder') return '';
     if(!window.zrCall) return '⚠️ Texte non lu : relais ZR non configuré.';
     if(ta.value.trim()) return '';                      // un message est déjà collé : on n'y touche pas
-    let j = null; try{ j = await window.zrCall('/ocr', {image: img}); }catch(e){}
-    if(!j || !j.ok || !j.text) return '⚠️ Texte illisible : collez le message.';
+    const res = await Promise.all(imgs.slice(0, 5).map(image => window.zrCall('/ocr', {image}).catch(() => null)));
+    const lines = [], seen = new Set();                 // la même bulle peut être sur 2 captures qui se suivent
+    res.forEach(j => { if(j && j.ok && j.text) String(j.text).split(/\n+/).forEach(l => { l = l.trim(); const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
+    if(!lines.length) return '⚠️ Texte illisible : collez le message.';
     if(ta.value.trim()) return '';
-    ta.value = String(j.text).trim(); go.click();
-    return '📝 Infos client remplies : vérifiez le téléphone.';
+    ta.value = lines.join('\n'); go.click();
+    const tels = new Set((ta.value.replace(/[\s.\-]/g, '').match(/0[5-7]\d{8}/g) || []));
+    return (tels.size > 1 ? '⚠️ ' + tels.size + ' numéros trouvés : vérifiez que c\'est la même cliente.' : '📝 Infos client remplies : vérifiez le téléphone.') + (res.some(j => !j || !j.ok) ? ' ⚠️ Une capture n\'a pas pu être lue.' : '');
   }
   // photo différente du même modèle : reconnaissance IA déjà utilisée par la recherche visuelle → propositions seulement
   async function matchAi(im, box, list, say){
@@ -280,6 +285,8 @@
     catch(e){ r.ai = false; say('Recherche impossible : vérifiez la connexion.'); }
     finally{ if(my === token){ busy = false; render(); } }
   }
+  // album WhatsApp 2 × 2 : à partir de 5 photos, les suivantes sont cachées derrière « +N »
+  const isAlbum = t => t.some((a, i) => { const b = t[i + 1], c = t[i + 2], d = t[i + 3]; const eq = (x, y) => Math.abs(x - y) < a.w * .08; return d && eq(a.y, b.y) && eq(c.y, d.y) && eq(a.x, c.x) && eq(b.x, d.x) && Math.abs(c.y - a.y - a.h) < a.h * .08; });
   async function run(files){
     if(busy || !files.length) return;
     const my = ++token, live = () => my === token;
@@ -288,19 +295,27 @@
     const say = t => { if(live()) stEl.textContent = t; };
     btn.disabled = true; say('Lecture des photos…');
     try{
-      const fresh = []; let txt = null, texts = 0;
+      const fresh = [], texts = []; let hidden = false;
       for(const f of files.slice(0, MAX)){
         const u = URL.createObjectURL(f);
         try{
           const im = await load(u), chat = readChat(im);
           const parts = chat ? chat.tiles.map(b => crop(im, b)) : [crop(im, {x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight})];
-          parts.forEach(c => fresh.push({im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false}));
-          if(chat && chat.text){ texts++; if(!txt) txt = chat.text; }
+          const fromHere = fresh.length;
+          for(const c of parts){
+            // captures qui se suivent : la même photo vue 2 fois ne compte qu'une fois (on garde la plus complète)
+            const px = pixels(c, P, P), ar = c.width / c.height;
+            const twin = chat && fresh.slice(0, fromHere).find(r => r.chat && Math.max(inside(px, ar, r.px, r.ar), inside(r.px, r.ar, px, ar)) > .9);
+            if(twin){ if(c.width * c.height > twin.im.width * twin.im.height) Object.assign(twin, {im: c, px, ar, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8)}); continue; }
+            fresh.push({chat: !!chat, px, ar, im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false});
+          }
+          if(chat && isAlbum(chat.tiles)) hidden = true;
+          if(chat && chat.text) texts.push(chat.text);
         }catch(e){ console.warn('photo commande', e); }finally{ URL.revokeObjectURL(u); }
       }
       if(!live()) return;
       rows = rows.concat(fresh); render();
-      const reading = txt ? readText(txt) : Promise.resolve('');   // en même temps que les photos
+      const reading = texts.length ? readText(texts) : Promise.resolve('');   // en même temps que les photos
       if(!products.length) await loadProducts();
       const list = stockPhotos();
       await prepareStock(list, say);
@@ -317,9 +332,9 @@
       }
       const ok = fresh.filter(r => r.sel).length, left = fresh.length - ok;
       const sum = ok + ' article' + (ok > 1 ? 's' : '') + ' ajouté' + (ok > 1 ? 's' : '') + (left ? ' · ' + left + ' à choisir' : '') + (files.length > MAX ? ' · ' + MAX + ' photos maximum à la fois' : '') + '. ';
-      if(txt) say(sum + '⏳ Lecture du texte…');
+      if(texts.length) say(sum + '⏳ Lecture du texte…');
       const t = await reading;
-      say(sum + t + (texts > 1 ? ' Texte de la 1re capture seulement.' : '') + ' Vérifiez avant d\'enregistrer.');
+      say(sum + t + (hidden ? ' ⚠️ Si la 4e photo porte « +2, +3… », ajoutez aussi les photos cachées.' : '') + ' Vérifiez avant d\'enregistrer.');
     }catch(e){ console.error(e); say('Erreur pendant l\'analyse : réessayez.'); }
     finally{ if(live()){ busy = false; btn.disabled = false; } }
   }
