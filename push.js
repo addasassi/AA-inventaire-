@@ -133,30 +133,74 @@
   }, 8000);
 
   /* ---------- 📸 Photos du jour : un toucher sur la notification → on remplace les photos de la galerie ---------- */
+  /* Catégorie par catégorie : on prépare d'abord les nouvelles photos, on supprime les anciennes de CE dossier
+     seulement quand les nouvelles sont prêtes, puis on attend chaque enregistrement (avec réessai). */
   async function dailyPhotos(){
     if(window._dailyRun) return; window._dailyRun = true;
     const ov = document.createElement('div');
     ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(20,10,16,.72);display:flex;align-items:center;justify-content:center;padding:20px;';
-    ov.innerHTML = '<div style="background:var(--card,#fff);border-radius:22px;padding:22px;max-width:340px;width:100%;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.4)"><div style="font-size:40px">📸</div><h3 style="margin:6px 0 4px">Photos du jour</h3><div id="dp-step" style="font-weight:700;margin:8px 0"></div><div id="dp-prog" style="font-size:22px;font-weight:900;color:#7b2ff7"></div><button id="dp-ok" style="display:none;margin-top:14px;border:0;border-radius:12px;padding:12px 20px;font-weight:800;background:#3a2632;color:#fff">OK</button></div>';
+    ov.innerHTML = '<div style="background:var(--card,#fff);border-radius:22px;padding:22px;max-width:340px;width:100%;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.4)"><div style="font-size:40px">📸</div><h3 style="margin:6px 0 4px">Photos du jour</h3><div id="dp-step" style="font-weight:700;margin:8px 0;white-space:pre-line"></div><div id="dp-prog" style="font-size:22px;font-weight:900;color:#7b2ff7"></div><button id="dp-ok" style="display:none;margin-top:14px;border:0;border-radius:12px;padding:12px 20px;font-weight:800;background:#3a2632;color:#fff">OK</button></div>';
     document.body.appendChild(ov);
     const step = t => { ov.querySelector('#dp-step').textContent = t; };
     const prog = ov.querySelector('#dp-prog');
+    const wait = ms => new Promise(r => setTimeout(r, ms));
     try{
-      // attendre que l'app ait chargé les produits
-      for(let i = 0; i < 60 && !(typeof products !== 'undefined' && products.length && (typeof productsSynced === 'undefined' || productsSynced)); i++) await new Promise(r => setTimeout(r, 500));
-      let del = 0;
       const S = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Saver;
-      step('🗑️ Suppression des anciennes photos…');
-      if(S && S.cleanAtelier){ try{ del = (await S.cleanAtelier({keep: ['Bureaux ZR']})).deleted || 0; }catch(e){} }
-      step('🖼️ Photos disponibles avec prix…');
-      await prepareAvailablePhotos(null, prog);
-      const nPh = shareQueue.length; if(nPh) await downloadQueue();
+      if(!S || !S.save) throw new Error('Installez la dernière version de l\'APK');
+      step('⏳ Chargement du stock…');
+      for(let i = 0; i < 60 && !(products.length && productsSynced); i++) await wait(500);
+      if(!products.length || !productsSynced) throw new Error('Pas de connexion — aucune photo supprimée. Réessayez avec Internet.');
+      // la liste des catégories peut arriver après les produits : on ajoute celles trouvées dans les produits
+      const cats = [...new Set([...CATS, ...products.map(p => p.cat).filter(Boolean)])];
+      const folder = c => String(c).replace(/[\\/:*?"<>|]+/g, ' ').trim();   // même règle que SaverPlugin
+      const allDirs = [...cats.map(folder), 'Collages'];
+      const clean = async keepDirs => { try{ return (await S.cleanAtelier({keep: ['Bureaux ZR', ...keepDirs.map(d => d + '/')]})).deleted || 0; }catch(e){ return 0; } };
+      const b64 = blob => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = ko; r.readAsDataURL(blob); });
+      const save = async (f, dir) => {
+        const data = await b64(f);
+        for(let t = 0; t < 3; t++){
+          try{ await S.save({data, name: f.name, mime: 'image/jpeg', folder: dir}); return true; }catch(e){ await wait(400 * (t + 1)); }
+        }
+        return false;
+      };
+      const stamp = new Date().toISOString().slice(5, 16).replace(/[-T:]/g, '');
+      const bad = [];
+      let del = 0, nPh = 0, nCo = 0;
+      const withStock = cats.filter(c => availablePhotos(c, false).length);
+      if(!withStock.length) throw new Error('Aucune photo disponible (stock à 0) — rien supprimé');
+      // dossiers des catégories sans stock (ou supprimées) : plus rien à montrer
+      del += await clean([...withStock.map(folder), 'Collages']);
+      for(const cat of withStock){
+        const list = availablePhotos(cat, false), files = [];
+        step('🖼️ ' + cat + '…');
+        prefetchFull(list.map(x => x.obj), 4);
+        for(let i = 0; i < list.length; i++){
+          prog.textContent = (i + 1) + '/' + list.length;
+          for(let t = 0; t < 2; t++){
+            try{ files.push(await priceImageFile(await fullImg(list[i].obj), list[i].price, folder(cat) + '-' + stamp + '-' + String(i + 1).padStart(2, '0'))); break; }catch(e){ await wait(300); }
+          }
+        }
+        if(!files.length){ bad.push(cat + ' : anciennes photos gardées'); continue; }
+        del += await clean(allDirs.filter(d => d !== folder(cat)));
+        let ok = 0;
+        for(const f of files) if(await save(f, folder(cat))) ok++;
+        nPh += ok;
+        if(ok < list.length) bad.push(cat + ' : ' + ok + '/' + list.length);
+      }
       step('🧩 Collages…'); prog.textContent = '';
-      if(window.prepareCollages) await window.prepareCollages(CATS.slice(), prog);
-      const nCo = shareQueue.length; if(nCo) await downloadQueue();
-      step('✅ Terminé : ' + del + ' anciennes supprimées, ' + nPh + ' photos + ' + nCo + ' collages enregistrés');
-      prog.textContent = '';
+      if(window.prepareCollages){
+        await window.prepareCollages(withStock, prog);
+        const files = shareQueue.slice(); shareQueue = []; showShareNext();
+        if(files.length){
+          del += await clean(allDirs.filter(d => d !== 'Collages'));
+          for(const f of files) if(await save(f, 'Collages')) nCo++;
+        }
+        if(!files.length || nCo < files.length) bad.push('Collages : ' + nCo + '/' + files.length);
+      }
+      step((bad.length ? '⚠️ Terminé avec des manques' : '✅ Terminé') + ' : ' + del + ' anciennes supprimées, ' + nPh + ' photos + ' + nCo + ' collages enregistrés'
+        + (bad.length ? '\n' + bad.join('\n') : ''));
     }catch(e){ step('❌ ' + (e && e.message || e)); }
+    prog.textContent = '';
     window._dailyRun = false;
     const ok = ov.querySelector('#dp-ok'); ok.style.display = ''; ok.onclick = () => ov.remove();
   }
