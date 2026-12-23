@@ -1,8 +1,7 @@
 name: Synchro Facebook (albums catalogue)
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'   # toutes les 5 minutes (GitHub peut parfois retarder de quelques minutes)
+  # plus d'horaire : la synchro est passée dans le relais Cloudflare (zr-worker/worker.js, fbAlbums)
   workflow_dispatch:         # lancement manuel possible depuis l'onglet Actions
 
 concurrency:

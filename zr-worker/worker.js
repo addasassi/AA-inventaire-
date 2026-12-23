@@ -1031,6 +1031,95 @@ async function metaStatus(env){   // 🔍 diagnostic sans jamais renvoyer de sec
   return out;
 }
 
+/* ---------- 📚 Albums de la page Facebook = stock d'Atelier Stock ----------
+   Un album par catégorie (créé à la main sur la page, même nom). Chaque pièce en stock y a sa photo ;
+   pièce épuisée → photo retirée ; prix ou catégorie changés → photo remplacée.
+   Prudence avant tout : tout doucement (une photo à la fois, plafond par jour), et ARRÊT 24 h au premier
+   signe de blocage de ميطا. Ne touche jamais une photo qu'il n'a pas mise lui-même.
+   on: false → aucun appel réseau. cats: null → toutes les catégories. État : meta/fbAlb. */
+const FB_ALB = {on: false, cats: ['حجابات'], gapMin: 6, perDay: 40, delPerRun: 2};
+const fbNorm = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+async function fbCall(env, path, init){
+  const u = `${GRAPH}/${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(env.META_PAGE_TOKEN)}`;
+  const j = await (await rawFetch(u, init)).json().catch(() => ({error: {message: 'réponse illisible', code: 0}}));
+  if(j.error){ const e = new Error(`${String(j.error.message || '').slice(0, 160)} (code ${j.error.code})`); e.code = Number(j.error.code) || 0; throw e; }
+  return j;
+}
+function fbWanted(light, cats){
+  const ok = cats && new Set(cats.map(fbNorm)), out = new Map();
+  for(const [pid, it] of Object.entries(light.items || {})){
+    if(!it.cat || (ok && !ok.has(fbNorm(it.cat)))) continue;
+    (it.pieces || []).forEach((x, i) => {
+      const k = String(x.k || ''); if(!k || !(Number(x.q) > 0) || !(Number(x.p) > 0) || out.has(k)) return;
+      out.set(k, {k, pid, i, cat: fbNorm(it.cat), name: it.n || '', color: x.c || '', price: Number(x.p), sig: Number(x.p) + '|' + fbNorm(it.cat)});
+    });
+  }
+  return out;
+}
+const fbCaption = w => `${w.name}${w.color ? ' — ' + w.color : ''}\n${w.price} دج\n🔖 ${w.k}`;
+async function fbImage(w){
+  const p = await fsGetDoc('products/' + encodeURIComponent(w.pid)); if(!p) return null;
+  const all = [p, ...(p.colors || [])];
+  const o = all.find((x, i) => x && String(x.code || (w.pid + '-' + i)) === w.k); if(!o) return null;
+  let img = String(o.img || '');
+  if(o.imgId && o.imgTh && fnvHash(img) + img.length.toString(36) === o.imgTh){ const d = await fsGetDoc('photos/' + o.imgId).catch(() => null); if(d && d.d) img = d.d; }
+  const m = img.match(/^data:(image\/[a-z+]+);base64,/); if(!m) return null;
+  const bin = atob(img.slice(m[0].length)), buf = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return new Blob([buf], {type: m[1]});
+}
+async function fbAlbums(env, cfg = FB_ALB){
+  if(!cfg.on) return 'off';
+  if(!env.META_PAGE_TOKEN) return 'pas de jeton';
+  if(subreq > 38) return 'budget';          // les commandes et notifications passent d'abord
+  const [ld, sd] = await Promise.all([fsGetDoc('meta/stockLight'), fsGetDoc('meta/fbAlb')]);
+  const light = JSON.parse((ld && ld.data) || '{}');
+  if(!Object.keys(light.items || {}).length) return 'stock illisible';
+  const st = Object.assign({items: {}, albums: {}, bad: {}}, sd && sd.data ? JSON.parse(sd.data) : {});
+  const now = Date.now(), day = new Date(now + 3600e3).toISOString().slice(0, 10);
+  if(st.pause > now) return 'pause : ' + st.err;
+  if(st.day !== day){ st.day = day; st.n = 0; st.bad = {}; }
+  const save = () => fsSetDoc('meta/fbAlb', {data: JSON.stringify(st), at: new Date().toISOString()});
+  const stop = async e => { st.err = e.message; st.pause = now + ([1, 2].includes(e.code) ? 36e5 : 864e5); await save(); return 'arrêt : ' + e.message; };
+  const want = fbWanted(light, cfg.cats);
+  try{
+    if(st.pend){                            // passage précédent coupé : la photo est-elle quand même partie ?
+      const q = st.pend; st.bad[q.k] = (st.bad[q.k] || 0) + 1;
+      const r = await fbCall(env, `${q.a}/photos?fields=id,name&limit=50`);
+      const f = (r.data || []).find(x => String(x.name || '').includes('🔖 ' + q.k));
+      if(f) st.items[q.k] = {p: f.id, a: q.a, s: q.s};
+      delete st.pend; await save(); return 'repris';
+    }
+    const gone = Object.entries(st.items).filter(([k, r]) => !want.has(k) || want.get(k).sig !== r.s);
+    // beaucoup de retraits d'un coup = donnée suspecte : on attend au lieu de vider les albums
+    const lost = gone.filter(([k]) => !want.has(k)).length, total = Object.keys(st.items).length;
+    if(lost > 15 && lost > total / 2) return `retrait massif bloqué (${lost}/${total})`;
+    if(gone.length){
+      let n = 0;
+      for(const [k, r] of gone.slice(0, cfg.delPerRun)){
+        try{ await fbCall(env, r.p, {method: 'DELETE'}); }catch(e){ if(e.code !== 100) throw e; }   // 100 : déjà supprimée à la main
+        delete st.items[k]; n++; await save();
+      }
+      return {retirees: n, reste: gone.length - n};
+    }
+    if(st.n >= cfg.perDay || now - (st.lastUp || 0) < cfg.gapMin * 6e4 - 5e3) return 'attente';
+    const todo = [...want.values()].filter(w => !st.items[w.k] && !((st.bad[w.k] || 0) >= 2));
+    if(!todo.length) return 'à jour';
+    if(todo.some(w => !st.albums[w.cat]) && now - (st.albAt || 0) > 6e5){
+      const r = await fbCall(env, 'me/albums?fields=id,name&limit=100');
+      st.albums = {}; (r.data || []).forEach(a => { st.albums[fbNorm(a.name)] = a.id; }); st.albAt = now; await save();
+    }
+    const w = todo.find(x => st.albums[x.cat]); if(!w) return 'album manquant : ' + todo[0].cat;
+    const a = st.albums[w.cat], blob = await fbImage(w);
+    if(!blob){ st.bad[w.k] = 2; await save(); return 'photo illisible ' + w.k; }
+    st.pend = {k: w.k, a, s: w.sig}; st.lastUp = now; st.n = (st.n || 0) + 1; await save();   // noté AVANT l'envoi : jamais de doublon
+    const fd = new FormData(); fd.append('source', blob, w.k + '.jpg'); fd.append('caption', fbCaption(w)); fd.append('no_story', 'true');
+    const j = await fbCall(env, a + '/photos', {method: 'POST', body: fd});
+    st.items[w.k] = {p: j.id, a, s: w.sig}; delete st.pend; delete st.err; await save();
+    return {ajoutee: w.k, reste: todo.length - 1};
+  }catch(e){ if(e.code === undefined) throw e; return stop(e); }
+}
+
 /* ---------- 📥 Telegram : le groupe « Les commandes » → liste « À confirmer » de l'app ----------
    Secret Cloudflare : TELEGRAM_BOT_TOKEN (donné par @BotFather). Le reste se règle tout seul :
    - GET  /tg/status  → branche le bot sur ce relais (setWebhook) et dit où on en est (jamais le jeton)
@@ -1823,6 +1912,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
       if(zrTurn) await step('site', async () => (await wooCall('/stock')).status);   // réveille aussi les tâches du site (pas besoin de visiteurs)
       // 23:59 en Algérie = 22:59 UTC
       if(summary) await step('summary', () => dailySummary(false));
+      if(FB_ALB.on) await step('albums', () => fbAlbums(env));   // en dernier : ne gêne jamais ZR ni les notifications
       log.subreq = subreq;
       try{ await realFetch(`${FS}/cronLog/m${String(st.getUTCMinutes()).padStart(2, '0')}?key=${FS_KEY}`, {method: 'PATCH',
         headers: {'Content-Type': 'application/json', ...(saToks['https://www.googleapis.com/auth/datastore'] ? {Authorization: 'Bearer ' + saToks['https://www.googleapis.com/auth/datastore'].token} : {})},
