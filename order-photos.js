@@ -302,17 +302,21 @@
     if(!l || /^\d+\s*photos?$|^\d{1,2}[:h]\d{2}\D{0,3}$/i.test(l)) return false;
     return /0[5-7](?:[\s.\-]*\d){8}/.test(l) || !CHATTER.test(l);
   }).join('\n');
+  async function ocrTexts(imgs){
+    const res = await Promise.all(imgs.slice(0, 5).map(image => window.zrCall('/ocr', {image}).catch(() => null)));
+    const lines = [], seen = new Set();                 // la même bulle peut être sur 2 captures qui se suivent
+    res.forEach(j => { if(j && j.ok && j.text) window.ocrClean(j.text).split('\n').forEach(l => { const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
+    return {text: lines.join('\n'), res};
+  }
   async function readText(imgs){
     const ta = document.getElementById('text-import'), go = document.getElementById('text-import-btn');
     if(!ta || !go || pickerMode === 'editOrder') return '';
     if(!window.zrCall) return '⚠️ Texte non lu : relais ZR non configuré.';
     if(ta.value.trim()) return '';                      // un message est déjà collé : on n'y touche pas
-    const res = await Promise.all(imgs.slice(0, 5).map(image => window.zrCall('/ocr', {image}).catch(() => null)));
-    const lines = [], seen = new Set();                 // la même bulle peut être sur 2 captures qui se suivent
-    res.forEach(j => { if(j && j.ok && j.text) window.ocrClean(j.text).split('\n').forEach(l => { const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
-    if(!lines.length) return res.every(j => j && j.ok) ? 'Pas de texte sur la capture : collez le message de la cliente.' : '⚠️ Texte illisible : collez le message.';
+    const {text, res} = await ocrTexts(imgs);
+    if(!text) return res.every(j => j && j.ok) ? 'Pas de texte sur la capture : collez le message de la cliente.' : '⚠️ Texte illisible : collez le message.';
     if(ta.value.trim()) return '';
-    ta.value = lines.join('\n'); go.click();
+    ta.value = text; go.click();
     const tels = new Set((ta.value.replace(/[\s.\-]/g, '').match(/0[5-7]\d{8}/g) || []));
     return (tels.size > 1 ? '⚠️ ' + tels.size + ' numéros trouvés : vérifiez que c\'est la même cliente.' : '📝 Infos client remplies : vérifiez le téléphone.') + (!tels.size && res.some(j => !j || !j.ok) ? ' ⚠️ Une capture n\'a pas pu être lue.' : '');
   }
@@ -373,6 +377,52 @@
   }
   // album WhatsApp 2 × 2 : à partir de 5 photos, les suivantes sont cachées derrière « +N »
   const isAlbum = t => t.some((a, i) => { const b = t[i + 1], c = t[i + 2], d = t[i + 3]; const eq = (x, y) => Math.abs(x - y) < a.w * .08; return d && eq(a.y, b.y) && eq(c.y, d.y) && eq(a.x, c.x) && eq(b.x, d.x) && Math.abs(c.y - a.y - a.h) < a.h * .08; });
+  // analyse sans toucher à l'écran ni au panier : sert au formulaire ET à la préparation des commandes Telegram
+  async function scan(files, h){
+    const fresh = [], texts = []; let hidden = false;
+    for(const f of files.slice(0, MAX)){
+      const u = URL.createObjectURL(f);
+      try{
+        const im = await load(u), chat = readChat(im);
+        const parts = chat ? chat.tiles.map(b => Object.assign(crop(im, b), {edge: b.edge})) : [crop(im, {x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight})];
+        const fromHere = fresh.length;
+        for(const c of parts){
+          // captures qui se suivent : la même photo vue 2 fois ne compte qu'une fois (on garde la plus complète)
+          const px = pixels(c, P, P), ar = c.width / c.height;
+          const twin = chat && fresh.slice(0, fromHere).find(r => r.chat && Math.max(inside(px, ar, r.px, r.ar), inside(r.px, r.ar, px, ar)) > (c.edge || r.im.edge ? .84 : .9));
+          if(twin){ if(c.width * c.height > twin.im.width * twin.im.height) Object.assign(twin, {im: c, px, ar, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8)}); continue; }
+          fresh.push({file: f, chat: !!chat, px, ar, im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false});
+        }
+        if(chat && isAlbum(chat.tiles)) hidden = true;
+        if(chat && chat.text) texts.push(chat.text);
+      }catch(e){ console.warn('photo commande', e); }finally{ URL.revokeObjectURL(u); }
+      await tick();
+    }
+    if(!h.live()) return null;
+    h.found(fresh, texts);
+    if(!products.length) await loadProducts();
+    const list = stockPhotos();
+    await prepareStock(list, h.say);
+    for(let i = 0; i < fresh.length; i++){
+      if(!h.live()) return null;
+      const r = fresh[i]; h.say('Photo ' + (i + 1) + '/' + fresh.length + '…');
+      try{
+        r.box = photoBox(r.im); const m = await match(r.im, r.box, list);
+        if(!h.live()) return null;
+        r.crossed = r.chat && crossed(r, m);
+        // photo coupée en haut / en bas d'une capture, déjà comptée sur l'autre capture
+        if(!r.crossed && isSure(m) && r.chat){
+          const o = fresh.slice(0, i).find(x => x.sure && x.file !== r.file && x.cands[0].key === m[0].key && (x.im.edge || r.im.edge));
+          if(o){ r.gone = true; continue; }
+        }
+        r.sure = !r.crossed && isSure(m); r.cands = r.sure ? [m[0]] : m.filter(x => x.sim >= MAYBE).slice(0, 3);
+        h.row(r, m);
+      }catch(e){ console.warn('photo commande', e); }
+      r.state = 'done'; h.done(); await tick();
+    }
+    for(let i = fresh.length - 1; i >= 0; i--) if(fresh[i].gone) fresh.splice(i, 1);
+    return {fresh, texts, hidden};
+  }
   async function run(files){
     if(busy || !files.length) return;
     const my = ++token, live = () => my === token;
@@ -381,49 +431,13 @@
     const say = t => { if(live()) stEl.textContent = t; };
     btn.disabled = true; say('Lecture des photos…');
     try{
-      const fresh = [], texts = []; let hidden = false;
-      for(const f of files.slice(0, MAX)){
-        const u = URL.createObjectURL(f);
-        try{
-          const im = await load(u), chat = readChat(im);
-          const parts = chat ? chat.tiles.map(b => Object.assign(crop(im, b), {edge: b.edge})) : [crop(im, {x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight})];
-          const fromHere = fresh.length;
-          for(const c of parts){
-            // captures qui se suivent : la même photo vue 2 fois ne compte qu'une fois (on garde la plus complète)
-            const px = pixels(c, P, P), ar = c.width / c.height;
-            const twin = chat && fresh.slice(0, fromHere).find(r => r.chat && Math.max(inside(px, ar, r.px, r.ar), inside(r.px, r.ar, px, ar)) > (c.edge || r.im.edge ? .84 : .9));
-            if(twin){ if(c.width * c.height > twin.im.width * twin.im.height) Object.assign(twin, {im: c, px, ar, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8)}); continue; }
-            fresh.push({file: f, chat: !!chat, px, ar, im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false});
-          }
-          if(chat && isAlbum(chat.tiles)) hidden = true;
-          if(chat && chat.text) texts.push(chat.text);
-        }catch(e){ console.warn('photo commande', e); }finally{ URL.revokeObjectURL(u); }
-      }
-      if(!live()) return;
-      rows = rows.concat(fresh); render();
-      const reading = texts.length ? readText(texts) : Promise.resolve('');   // en même temps que les photos
-      if(!products.length) await loadProducts();
-      const list = stockPhotos();
-      await prepareStock(list, say);
-      for(let i = 0; i < fresh.length; i++){
-        if(!live()) return;
-        const r = fresh[i]; say('Photo ' + (i + 1) + '/' + fresh.length + '…');
-        try{
-          r.box = photoBox(r.im); const m = await match(r.im, r.box, list);
-          if(!live()) return;
-          r.crossed = r.chat && crossed(r, m);
-          // photo coupée en haut / en bas d'une capture, déjà comptée sur l'autre capture
-          if(!r.crossed && isSure(m) && r.chat){
-            const o = fresh.slice(0, i).find(x => x.sure && x.file !== r.file && x.cands[0].key === m[0].key && (x.im.edge || r.im.edge));
-            if(o){ r.gone = true; continue; }
-          }
-          r.sure = !r.crossed && isSure(m); r.cands = r.sure ? [m[0]] : m.filter(x => x.sim >= MAYBE).slice(0, 3);
-          if(r.sure && getAvailableStock(m[0].id, m[0].ci) > 0) pick(r, m[0]);
-        }catch(e){ console.warn('photo commande', e); }
-        r.state = 'done'; render(); await tick();
-      }
-      for(const l of [rows, fresh]) for(let i = l.length - 1; i >= 0; i--) if(l[i].gone) l.splice(i, 1);
-      render();
+      let reading = Promise.resolve('');
+      const s = await scan(files, {live, say, done: render,
+        found: (f, texts) => { rows = rows.concat(f); render(); if(texts.length) reading = readText(texts); },   // texte lu en même temps que les photos
+        row: (r, m) => { if(r.sure && getAvailableStock(m[0].id, m[0].ci) > 0) pick(r, m[0]); }});
+      if(!s) return;
+      const fresh = s.fresh, texts = s.texts, hidden = s.hidden;
+      rows = rows.filter(r => !r.gone); render();
       const ok = fresh.filter(r => r.sel).length, bar = fresh.filter(r => r.crossed && !r.sel).length, left = fresh.length - ok - bar;
       const sum = ok + ' article' + (ok > 1 ? 's' : '') + ' ajouté' + (ok > 1 ? 's' : '') + (left ? ' · ' + left + ' à choisir' : '') + (bar ? ' · ' + bar + ' barré' + (bar > 1 ? 's' : '') + ' (non compté' + (bar > 1 ? 's' : '') + ')' : '') + (files.length > MAX ? ' · ' + MAX + ' photos maximum à la fois' : '') + '. ';
       if(texts.length) say(sum + '⏳ Lecture du texte…');
@@ -431,6 +445,16 @@
       say(sum + t + (hidden ? ' ⚠️ Si la 4e photo porte « +2, +3… », ajoutez aussi les photos cachées.' : '') + ' Vérifiez avant d\'enregistrer.');
     }catch(e){ console.error(e); say('Erreur pendant l\'analyse : réessayez.'); }
     finally{ if(live()){ busy = false; btn.disabled = false; } }
+  }
+  // commande préparée d'avance : lignes (article sûr / à choisir / barré), texte des captures
+  async function analyze(files){
+    let reading = Promise.resolve({text: '', res: []}), shot = '';
+    const s = await scan(files, {live: () => true, say(){}, done(){}, row(){}, found: (f, texts) => { if(texts.length && window.zrCall){ shot = texts[texts.length - 1]; reading = ocrTexts(texts); } }});
+    const t = await reading;
+    const thumb = async (src, w, q) => { const im = await load(src), c = document.createElement('canvas'), k = Math.min(1, w / im.naturalWidth); c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', q); };
+    const rows = [];
+    for(const r of s.fresh) rows.push({t: await thumb(r.url, 110, .65), s: r.crossed ? 'bar' : r.sure ? 'sure' : r.cands.length ? 'ask' : 'none', key: r.sure ? r.cands[0].key : '', cands: r.cands.map(c => ({key: c.key, g: sig(c.img)}))});
+    return {rows, text: t.text, ocrFail: !t.text && t.res.some(j => !j || !j.ok), shot: shot && t.text ? await thumb(shot, 560, .6) : '', hidden: s.hidden};
   }
 
   function install(){
@@ -463,5 +487,5 @@
     if(typeof home === 'function') window.showOrdersHome = function(){ reset(); return home.apply(this, arguments); };
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
-  window.orderPhotos = {run, reset, _chat: async u => readChat(await load(u)), _match: async (url) => { const im = await load(url), l = stockPhotos(); await prepareStock(l, () => {}); const b = photoBox(im); const m = await match(im, b, l); return {box: b, sure: isSure(m), top: m.slice(0, 3).map(x => [x.key, +x.sim.toFixed(3)])}; }};
+  window.orderPhotos = {run, reset, analyze, sig, _chat: async u => readChat(await load(u)), _match: async (url) => { const im = await load(url), l = stockPhotos(); await prepareStock(l, () => {}); const b = photoBox(im); const m = await match(im, b, l); return {box: b, sure: isSure(m), top: m.slice(0, 3).map(x => [x.key, +x.sim.toFixed(3)])}; }};
 })();

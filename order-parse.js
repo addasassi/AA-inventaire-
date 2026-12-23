@@ -463,6 +463,22 @@
     }
   }
 
+  /* ---------- même lecture, sans toucher au formulaire (commandes Telegram préparées d'avance) ---------- */
+  window.parseOrderFull = async function(text){
+    if(!idx()) throw new Error('listes pas prêtes');
+    let r = localParse(text); r._text = text;
+    const local = {name: r.name, wilaya: r.wilaya, commune: r.commune};
+    const a = window.zrCall ? await aiParse(text, r) : null;
+    r = mergeAi(r, a);
+    if(r.address && r.name){ const nw = new Set(N(r.name).split(' ').filter(w => w.length >= 3)); const ad = r.address.split(/\s+/).filter(w => !nw.has(N(w))).join(' ').trim(); r.address = ad.length >= 3 ? ad : ''; }
+    const v = aiView(a), doubt = [];
+    if(v.wilaya && local.wilaya && v.wilaya !== local.wilaya) doubt.push('wilaya (ou ' + v.wilaya + ' ?)');
+    else if(r.deliveryType !== 'stopdesk' && v.commune && r.commune && v.commune !== r.commune && (!v.wilaya || v.wilaya === r.wilaya)) doubt.push('commune (ou ' + v.commune + ' ?)');
+    if(v.name && r.name && !sameName(v.name, r.name)) doubt.push('nom (ou ' + v.name + ' ?)');
+    return {name: r.name || '', phone: r.phone || '', phone2: r.phone2 || '', phoneBad: r.phoneBad || '', wilaya: r.wilaya || '', commune: r.commune || '', office: r.officeOption || '',
+      delivery: r.deliveryType, address: r.address || '', total: r.total || null, doubt};
+  };
+
   /* ---------- 📸 capture d'écran de la conversation → texte ---------- */
   function shrink(file){
     return new Promise((ok, ko) => {
