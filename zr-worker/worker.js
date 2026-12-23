@@ -1029,6 +1029,107 @@ async function metaStatus(env){   // 🔍 diagnostic sans jamais renvoyer de sec
   return out;
 }
 
+/* ---------- 📥 Telegram : le groupe « Les commandes » → liste « À confirmer » de l'app ----------
+   Secret Cloudflare : TELEGRAM_BOT_TOKEN (donné par @BotFather). Le reste se règle tout seul :
+   - GET  /tg/status  → branche le bot sur ce relais (setWebhook) et dit où on en est (jamais le jeton)
+   - POST /tg/webhook → chaque message du groupe lié est rangé dans tgMsgs (photos : identifiants seulement)
+   - POST /tg/file    → photo d'un message, seulement pour un téléphone connecté à l'app
+   Le groupe est lié avec un code créé dans l'app : /lier CODE. Les autres discussions sont ignorées. */
+const TG_HOOK = 'https://atelier-zr.mohammedsassiadda.workers.dev/tg/webhook';
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+const tgSecret = async env => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('atelier-tg|' + String(env.TELEGRAM_BOT_TOKEN).trim())));
+async function tg(env, method, body){
+  const r = await rawFetch(`https://api.telegram.org/bot${String(env.TELEGRAM_BOT_TOKEN).trim()}/${method}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({}));
+  if(!j.ok) throw new Error('Telegram : ' + (j.description || r.status));
+  return j.result;
+}
+// écrit seulement les champs donnés ; exists = true / false : condition sur la fiche
+async function fsPatch(path, obj, exists){
+  const mask = Object.keys(obj).map(k => 'updateMask.fieldPaths=' + k).join('&');
+  const r = await fetch(`${FS}/${path}?${mask}&key=${FS_KEY}${exists === undefined ? '' : '&currentDocument.exists=' + exists}`,
+    {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fields: toFs(obj).mapValue.fields})});
+  if(r.ok) return true;
+  if(exists !== undefined && [400, 404, 409, 412].includes(r.status)) return false;   // condition non remplie
+  throw new Error('Firestore ' + r.status);
+}
+async function tgStatus(env){
+  const out = {token: !!env.TELEGRAM_BOT_TOKEN};
+  if(!out.token) return out;
+  try{
+    const me = await tg(env, 'getMe'); out.bot = me.username;
+    const info = await tg(env, 'getWebhookInfo'), sec = (await tgSecret(env)), cfg = (await fsGetDoc('meta/tg')) || {};
+    if(info.url !== TG_HOOK || cfg.hookFor !== sec.slice(0, 12)){
+      await tg(env, 'setWebhook', {url: TG_HOOK, secret_token: sec, allowed_updates: ['message', 'edited_message', 'my_chat_member'], max_connections: 10});
+      await fsPatch('meta/tg', {hookFor: sec.slice(0, 12)});
+    }
+    out.hook = true; out.linked = !!cfg.chatId; out.title = cfg.title || '';
+    if(cfg.chatId){ try{ const m = await tg(env, 'getChatMember', {chat_id: cfg.chatId, user_id: me.id}); out.admin = m.status === 'administrator'; }catch(e){ out.admin = false; } }
+    if(info.url === TG_HOOK && info.last_error_message && Date.now() / 1000 - info.last_error_date < 3600) out.error = info.last_error_message;
+  }catch(e){ out.error = String(e && e.message || e).slice(0, 160); }
+  return out;
+}
+const TG_PHONE = /(?:\+?213|0)[\s.\-]*[5-7](?:[\s.\-]*\d){8}/;
+async function tgWebhook(req, env, ctx){
+  if(req.method !== 'POST' || !env.TELEGRAM_BOT_TOKEN || req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== await tgSecret(env)) return json({ok: false}, 403);
+  const up = await req.json().catch(() => null); if(!up) return json({ok: true});
+  const say = (chat_id, text) => tg(env, 'sendMessage', {chat_id, text}).catch(() => {});
+  const cfg = (await fsGetDoc('meta/tg')) || {};
+  if(up.my_chat_member){
+    const c = up.my_chat_member;
+    if(String(c.chat.id) === cfg.chatId && c.new_chat_member && c.new_chat_member.status === 'administrator') await say(c.chat.id, '✅ كلش واجد. من درك أي كوموند تتحط هنا تروح لـ Atelier Stock.');
+    return json({ok: true});
+  }
+  const m = up.message || up.edited_message;
+  if(!m || !m.chat || !/group/.test(m.chat.type)) return json({ok: true});
+  const chat = String(m.chat.id), text = String(m.text || m.caption || '').slice(0, 3000);
+  const link = text.match(/^\/lier(?:@\w+)?\s+([a-z0-9]{8})\s*$/i);
+  if(link && up.message){
+    if(!cfg.code || cfg.code !== link[1].toLowerCase() || Date.now() - Number(cfg.codeAt || 0) > 30 * 60000) await say(m.chat.id, '❌ الكود غالط ولا فات وقتو. خرج كود جديد من Atelier Stock.');
+    else{
+      await fsPatch('meta/tg', {chatId: chat, title: String(m.chat.title || ''), code: '', linkedAt: new Date().toISOString()});
+      let admin = false; try{ const me = await tg(env, 'getMe'); admin = (await tg(env, 'getChatMember', {chat_id: m.chat.id, user_id: me.id})).status === 'administrator'; }catch(e){}
+      await say(m.chat.id, admin ? '✅ القروب تربط مع Atelier Stock. حط الكوموندات هنا.' : '✅ القروب تربط. بقات خطوة: رد البوت أدمين في القروب باش يقدر يقرا الكوموندات.');
+    }
+    return json({ok: true});
+  }
+  if(chat !== cfg.chatId){
+    return json({ok: true});
+  }
+  if(m.migrate_to_chat_id){ await fsPatch('meta/tg', {chatId: String(m.migrate_to_chat_id)}); return json({ok: true}); }
+  if(m.from && m.from.is_bot) return json({ok: true});
+  if(/^\//.test(text)) return json({ok: true});
+  const path = `tgMsgs/${chat.replace('-', 'g')}_${String(m.message_id).padStart(10, '0')}`;
+  if(up.edited_message){ await fsPatch(path, {text}, true); return json({ok: true}); }
+  let photo = null;
+  if(Array.isArray(m.photo) && m.photo.length){
+    const l = m.photo.slice().sort((a, b) => a.width - b.width), th = l.find(x => x.width >= 200) || l[0], b = l[l.length - 1];
+    photo = {big: b.file_id, small: th.file_id, w: b.width, h: b.height};
+  }else if(m.document && /^image\/(jpeg|png|webp)$/.test(m.document.mime_type || '') && Number(m.document.file_size || 0) < 15e6)
+    photo = {big: m.document.file_id, small: (m.document.thumbnail || m.document).file_id, w: 0, h: 0};
+  if(!photo && !text.trim()) return json({ok: true});
+  // une erreur ici renvoie 500 : Telegram renvoie le message plus tard, aucune commande perdue
+  const fresh = await fsPatch(path, {id: path.split('/')[1], chat, mid: m.message_id, at: new Date(m.date * 1000).toISOString(), from: String((m.from && m.from.first_name) || ''),
+    text, photo, status: 'new'}, false);
+  if(fresh && TG_PHONE.test(text)) ctx.waitUntil(Promise.all([
+    tg(env, 'setMessageReaction', {chat_id: m.chat.id, message_id: m.message_id, reaction: [{type: 'emoji', emoji: '👍'}]}).catch(() => {}),
+    pushNotify([{id: 'tg-' + m.message_id, title: '📥 Commande à confirmer', body: text.replace(/\s+/g, ' ').slice(0, 90), kind: 'order'}]).catch(() => {})]));
+  return json({ok: true});
+}
+async function tgFile(req, env){
+  const b = await req.json().catch(() => ({}));
+  if(!env.TELEGRAM_BOT_TOKEN || !/^[\w-]{5,40}$/.test(b.id || '') || typeof b.auth !== 'string' || b.auth.length < 100) return json({ok: false}, 403);
+  // lecture de la fiche AVEC l'identité du téléphone : ce sont les règles Firestore qui décident
+  const r = await realFetch(`${FS}/tgMsgs/${b.id}`, {headers: {Authorization: 'Bearer ' + b.auth}});
+  if(!r.ok) return json({ok: false}, r.status === 404 ? 404 : 403);
+  const p = fromFs({mapValue: {fields: (await r.json()).fields || {}}}).photo;
+  if(!p) return json({ok: false}, 404);
+  const f = await tg(env, 'getFile', {file_id: b.small ? p.small : p.big});
+  const g = await rawFetch(`https://api.telegram.org/file/bot${String(env.TELEGRAM_BOT_TOKEN).trim()}/${f.file_path}`);
+  if(!g.ok) return json({ok: false}, 502);
+  return new Response(g.body, {headers: {...CORS, 'Content-Type': /png$/i.test(f.file_path) ? 'image/png' : /webp$/i.test(f.file_path) ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400'}});
+}
+
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type'};
@@ -1224,6 +1325,9 @@ export default {
     }
     if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
+    if(path === '/tg/status') return json(await tgStatus(env));
+    if(path === '/tg/webhook'){ try{ return await tgWebhook(req, env, ctx); }catch(e){ return json({ok: false}, 500); } }
+    if(path === '/tg/file' && req.method === 'POST'){ try{ return await tgFile(req, env); }catch(e){ return json({ok: false, error: 'photo indisponible'}, 502); } }
     if(path === '/meta/webhook') return metaWebhook(req, env, ctx);
     if(path === '/meta/status') return json(await metaStatus(env));
     if(path === '/push/test-nrp'){   // 🔍 essai : même chemin qu'une vraie alerte « Ne répond pas » (pushNotify → tous les téléphones)
