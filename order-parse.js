@@ -137,7 +137,11 @@
     return hits.sort((a, b) => b.score - a.score);
   }
 
-  const STOP_RE = /(مكتب|بيرو|بورو|ستوب|stop ?desk|stopdesk|bureau|agence|point relais|نجي نديه|نجي نجيبه|نديه من|من عندكم|من المكتب|nedih|njib)/i;
+  // « bureau » seulement s'il est écrit en mot entier : « بوروبة » (nom), « المكتبة » (librairie) ou
+  // « مكتب البريد » (repère d'adresse) ne veulent pas dire Stop Desk. Rien d'écrit → domicile.
+  const STOP_AR = /(^|\s)(?:و|ف|ب|ل)?(?:ال|ل)?(?:مكتب|بيرو|بورو|ستوب)(?!\s+(?:ال)?بريد)(?=\s|$)|نجي نديه|نجي نجيبه|نديه من|من عندكم/;
+  const STOP_LAT = /\b(?:stop ?desk|stop|bureaux?|biro|agence|point relais|nedih|njib)\b(?! de poste)/;
+  const STOP_RE = {test: s => { const t = N(s); return STOP_AR.test(t) || STOP_LAT.test(t); }};
   const HOME_RE = /(للدار|للمنزل|الدار|domicile|maison|lel dar|f dar)/i;
   const ADDR_RE = /(حي|شارع|نهج|طريق|عماره|زنقه|قرب|بجانب|مقابل|cite|rue|route|lotissement|residence|quartier|en face|pres de|حومه)/i;
 
@@ -158,8 +162,8 @@
     if(!r.phone && cands[0]) r.phoneBad = cands[0];   // numéro incomplet/faux : on le montre quand même pour le corriger
 
     // stop desk ?
-    if(STOP_RE.test(N(raw)) || STOP_RE.test(raw)) r.deliveryType = 'stopdesk';
-    if(HOME_RE.test(N(raw)) && !/مكتب|bureau|stop/i.test(raw)) r.deliveryType = 'domicile';
+    if(STOP_RE.test(raw)) r.deliveryType = 'stopdesk';
+    if(HOME_RE.test(N(raw)) && !STOP_RE.test(raw)) r.deliveryType = 'domicile';
 
     // lignes utiles pour les lieux (sans téléphone ni total)
     const PHONE_IN = /(\+?213|0)\s*[5-7](?:[\s.\-]*\d){8}/g;
@@ -232,9 +236,12 @@
     if(twoPart && twoPart.length === 2) r.name = cleanName(twoPart[1] + ' ' + twoPart[0]);   // « اللقب الاسم »
     else if(lab) r.name = cleanName(lab[1]);
     else{
-      const cand = lines.map(l => l.replace(PHONE_IN, ' | ').split('|')[0].trim()).find(l => l && !/\d/.test(l) && l.length <= 40 && !STOP_RE.test(l) && !ADDR_RE.test(N(l))
-        && !(I && (findIn(l, I.wil).some(h => h.score >= 100) || findIn(l, I.com).some(h => h.score >= 100)))
-        && !(I && (findIn(l, I.wil).some(h => h.score >= 95) || findIn(l, I.com).some(h => h.score >= 95)))
+      // wilaya et commune déjà trouvées : une commune d'une AUTRE wilaya est un nom de famille (« بوروبة احمد » ≠ Bourouba, Alger)
+      const comPool = I ? (W && C ? I.com.filter(c => c.code === W.code) : I.com) : [];
+      const HOME_ONLY = /^(توصيل )?(للدار|للمنزل|الدار|المنزل|domicile|a domicile|maison|lel dar|f dar)$/;
+      const cand = lines.map(l => l.replace(PHONE_IN, ' | ').split('|')[0].trim()).find(l => l && !/\d/.test(l) && l.length <= 40 && !STOP_RE.test(l) && !HOME_ONLY.test(N(l)) && !ADDR_RE.test(N(l))
+        && !(I && (findIn(l, I.wil).some(h => h.score >= 100) || findIn(l, comPool).some(h => h.score >= 100)))
+        && !(I && (findIn(l, I.wil).some(h => h.score >= 95) || findIn(l, comPool).some(h => h.score >= 95)))
         && !/^(ولايه|بلديه|wilaya|commune|السلام|سلام|عسلامه|salam|slm|bonjour|bonsoir|مرحبا|راني|انا|نحب|حبيت|بغيت|من فضلك|السلعه|المنتوج)/i.test(N(l))
         && !/(حبيت|نحب|نطلب|بغيت|عليكم|commande|نشري)/i.test(N(l)));
       if(cand){
@@ -263,7 +270,13 @@
         const pre = ws.slice(0, k).join(' ');
         const rest = N(pre).replace(/\b(ولايه|بلديه|wilaya|commune|دائره|daira)\b/g, ' ').trim();
         const isPlace = !rest || findIn(rest, I.wil).some(h => h.score >= 95) || findIn(rest, I.com).some(h => h.score >= 95);
-        if(isPlace) r.address = ws.slice(k).join(' ');
+        if(isPlace){
+          // on enlève wilaya / commune mais on garde le quartier écrit avant « حي » (« الحمري حي مصالي الحاج »)
+          const drop = new Set(['ولايه', 'بلديه', 'دائره', 'wilaya', 'commune', 'daira']);
+          [W, C].filter(Boolean).forEach(x => x.keys.forEach(key => key.split(' ').forEach(w => { drop.add(w); drop.add(stripAl(w)); })));
+          const kept = (W && C) ? ws.slice(0, k).filter(w => { const n = N(w); return n && !drop.has(n) && !drop.has(stripAl(n)) && !drop.has(unglue(n)) && !drop.has(stripAl(unglue(n))); }) : [];
+          r.address = kept.concat(ws.slice(k)).join(' ');
+        }
       }
     }
     // le nom ne doit jamais se retrouver dans l'adresse
@@ -320,8 +333,7 @@
     const I = idx();
     if(!r.phone && a.phone){ const p = String(a.phone).replace(/\+?213/, '0').replace(/\D/g, ''); if(/^0[5-7]\d{8}$/.test(p)) r.phone = p; }
     if(!r.sure.name && a.name && cleanName(a.name).length >= 2) r.name = cleanName(a.name);
-    if(a.delivery === 'stopdesk') r.deliveryType = 'stopdesk';
-    else if(a.delivery === 'domicile' && !STOP_RE.test(N(r._text || ''))) r.deliveryType = 'domicile';
+    // livraison : l'IA ne décide pas. « Bureau » non écrit dans le message → domicile (règle de la boutique)
     if(I){
       let W = null;
       if(!r.wilaya){
