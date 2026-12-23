@@ -134,6 +134,32 @@
     return res.slice(0, 14).map(({s}) => ({key: s.key, id: s.id, ci: s.ci, img: s.img, sim: both(thumbs.get(s.key), false)})).sort((a, b) => b.sim - a.sim);
   }
 
+  // photo barrée au feutre (✗ vert, rouge…) : trait d'une couleur vive que l'article du stock n'a pas
+  const hueOf = (r, g, b) => { const M = Math.max(r, g, b), m = Math.min(r, g, b), d = M - m; if(d < 95 || M < 150) return -1; const x = M === r ? ((g - b) / d + 6) % 6 : M === g ? (b - r) / d + 2 : (r - g) / d + 4; return Math.floor(x * 4) % 24; };
+  const hueShare = (px, h) => { let n = 0; for(let i = 0; i < px.length; i += 3){ const k = hueOf(px[i], px[i + 1], px[i + 2]); if(k >= 0 && [0, 1, 23].includes((k - h + 24) % 24)) n++; } return n / (px.length / 3); };
+  function inkHue(im, box){
+    const w = 60, h = Math.round(60 * box.h / box.w), px = pixels(im, w, h, box), hist = new Array(24).fill(0);
+    for(let i = 0; i < w * h; i++){ const k = hueOf(px[i * 3], px[i * 3 + 1], px[i * 3 + 2]); if(k >= 0) hist[k]++; }
+    for(let t = 0; t < 3; t++){
+      const k = hist.indexOf(Math.max(...hist)); if(hist[k] < w * h * .015) return -1;
+      const on = new Uint8Array(w * h); for(let i = 0; i < w * h; i++){ const q = hueOf(px[i * 3], px[i * 3 + 1], px[i * 3 + 2]); if(q >= 0 && [0, 1, 23].includes((q - k + 24) % 24)) on[i] = 1; }
+      for(let i = 0; i < w * h; i++) if(on[i] === 1){ // plus grand trait d'un seul tenant
+        const st = [i]; on[i] = 2; let n = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
+        while(st.length){ const j = st.pop(), x = j % w, y = (j / w) | 0; n++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+          for(let dy = -1; dy <= 1; dy++) for(let dx = -1; dx <= 1; dx++){ const u = x + dx, v = y + dy; if(u >= 0 && v >= 0 && u < w && v < h && on[v * w + u] === 1){ on[v * w + u] = 2; st.push(v * w + u); } } }
+        const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        if(n > w * h * .02 && bw > w * .28 && bh > h * .22 && n < bw * bh * .62) return k;
+      }
+      hist[k] = hist[(k + 1) % 24] = hist[(k + 23) % 24] = 0;
+    }
+    return -1;
+  }
+  function crossed(r, m){
+    const k = inkHue(r.im, r.box); if(k < 0) return false;
+    if(!m[0] || m[0].sim < .5) return true;
+    return hueShare(thumbs.get(m[0].key).px, k) < .012;
+  }
+
   /* ---------- capture d'écran WhatsApp : photos + texte ---------- */
   const near = (a, i, c, t) => Math.abs(a[i] - c[0]) + Math.abs(a[i + 1] - c[1]) + Math.abs(a[i + 2] - c[2]) < t;
   const THEMES = [
@@ -154,6 +180,12 @@
       // discussion pleine de photos : il ne reste que le mince cadre vert des bulles
       if((b / n > .7 && m / (n * W / 24) > .02) || (b / n > .85 && v / (n * W / 7) > .003)){ T = th; break; }
     }
+    if(!T){ // photos transférées, sans cadre vert : marges beiges des deux côtés + bandeau blanc en haut
+      const share = (n, at, cs, t) => { let c = 0; for(let i = 0; i < n; i++) if(cs.some(q => near(a, at(i), q, t))) c++; return c / n; };
+      const col = x => share(150, i => (Math.round(H * (.16 + .7 * i / 150)) * W + Math.round(W * x)) * 4, THEMES[0].bg, 40);
+      const top = share(100, i => (Math.round(H * .068) * W + Math.round(W * (.01 + .98 * i / 100))) * 4, [[255, 255, 255]], 20);
+      if(col(.015) > .85 && col(.985) > .8 && top > .5) T = THEMES[0];
+    }
     if(!T) return null;
     const isBub = i => T.bubble.some(c => near(a, i, c, T.t)), isBg = i => T.bg.some(c => near(a, i, c, T.t));
     const Y0 = Math.round(H * .122), Y1 = Math.round(H * .908);
@@ -170,9 +202,19 @@
         for(const [p, q] of [[u + 1, v], [u - 1, v], [u, v + 1], [u, v - 1]]) if(p >= 0 && q >= 0 && p < w && q < h && !seen[q * w + p] && core(p, q)){ seen[q * w + p] = 1; st.push([p, q]); } }
       boxes.push([b[0] - R, b[1] - R, b[2] + R + 1, b[3] + R + 1]);
     }
+    // la recherche rétrécit les petites photos (rond blanc du logo sur le bord) : on rend leur vraie taille
+    boxes = boxes.map(b => {
+      b = [Math.max(0, b[0]), Math.max(0, b[1]), Math.min(w, b[2]), Math.min(h, b[3])];
+      for(let go = true; go;){ go = false;
+        if(b[0] > 0 && sum(b[0] - 1, b[1], b[0], b[3]) > .3 * (b[3] - b[1])){ b[0]--; go = true; }
+        if(b[2] < w && sum(b[2], b[1], b[2] + 1, b[3]) > .3 * (b[3] - b[1])){ b[2]++; go = true; }
+        if(b[1] > 0 && sum(b[0], b[1] - 1, b[2], b[1]) > .3 * (b[2] - b[0])){ b[1]--; go = true; }
+        if(b[3] < h && sum(b[0], b[3], b[2], b[3] + 1) > .3 * (b[2] - b[0])){ b[3]++; go = true; } }
+      return b;
+    });
     for(let again = true; again;){ again = false; // morceaux d'une même photo
-      for(let i = 0; i < boxes.length && !again; i++) for(let j = i + 1; j < boxes.length && !again; j++){ const p = boxes[i], q = boxes[j]; if(p[0] <= q[2] && q[0] <= p[2] && p[1] <= q[3] && q[1] <= p[3]){ boxes[i] = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[2], q[2]), Math.max(p[3], q[3])]; boxes.splice(j, 1); again = true; } } }
-    const min = W * .17, tiles = [];
+      for(let i = 0; i < boxes.length && !again; i++) for(let j = i + 1; j < boxes.length && !again; j++){ const p = boxes[i], q = boxes[j]; if(p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3]){ boxes[i] = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[2], q[2]), Math.max(p[3], q[3])]; boxes.splice(j, 1); again = true; } } }
+    const min = W * .1, tiles = [];
     // photos collées (album) : séparées par une fine ligne de la couleur de la bulle
     const cut = (x0, y0, x1, y1, depth) => {
       if(x1 - x0 < min || y1 - y0 < min) return;
@@ -183,7 +225,7 @@
       if(vs.length && depth < 12){ cut(x0, y0, x0 + vs[0], y1, depth + 1); cut(x0 + endOf(vs) + 1, y0, x1, y1, depth + 1); return; }
       const hs = go(line(y1 - y0, x1 - x0, (i, j) => ((y0 + i) * W + x0 + j) * 4), y1 - y0);
       if(hs.length && depth < 12){ cut(x0, y0, x1, y0 + hs[0], depth + 1); cut(x0, y0 + endOf(hs) + 1, x1, y1, depth + 1); return; }
-      tiles.push({x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k});
+      tiles.push({x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k, edge: y0 <= Y0 + 14 || y1 >= Y1 - 14});
     };
     boxes.forEach(b => { const x0 = b[0] * S, x1 = Math.min(W, b[2] * S), y0 = Y0 + b[1] * S, y1 = Y0 + b[3] * S; if(sum(Math.max(0, b[0]), Math.max(0, b[1]), Math.min(w, b[2]), Math.min(h, b[3])) > .5 * (b[2] - b[0]) * (b[3] - b[1])) cut(x0, y0, x1, y1, 0); });
     tiles.sort((p, q) => Math.abs(p.y - q.y) > 40 ? p.y - q.y : p.x - q.x);
@@ -223,7 +265,7 @@
     if(ta.value.trim()) return '';                      // un message est déjà collé : on n'y touche pas
     const res = await Promise.all(imgs.slice(0, 5).map(image => window.zrCall('/ocr', {image}).catch(() => null)));
     const lines = [], seen = new Set();                 // la même bulle peut être sur 2 captures qui se suivent
-    res.forEach(j => { if(j && j.ok && j.text) String(j.text).split(/\n+/).forEach(l => { l = l.trim(); const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
+    res.forEach(j => { if(j && j.ok && j.text) String(j.text).split(/\n+/).forEach(l => { l = l.trim(); if(/^\d+\s*photos?$|^\d{1,2}[:h]\d{2}\D{0,3}$/i.test(l)) return; const k = l.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); lines.push(l); } }); });
     if(!lines.length) return '⚠️ Texte illisible : collez le message.';
     if(ta.value.trim()) return '';
     ta.value = lines.join('\n'); go.click();
@@ -261,13 +303,13 @@
   function render(){
     const w = document.getElementById('op-rows'); if(!w) return;
     w.innerHTML = rows.map((r, i) => {
-      const st = r.state === 'wait' ? '⏳ Analyse…' : r.sel ? '✅ Dans le panier' : r.sure ? '⚠️ Trouvé, mais en rupture de stock'
+      const st = r.state === 'wait' ? '⏳ Analyse…' : r.sel ? '✅ Dans le panier' : r.crossed ? '🚫 Barré : non compté' : r.sure ? '⚠️ Trouvé, mais en rupture de stock'
         : r.cands.length ? '👉 Choisissez le bon modèle' : '❌ Introuvable : ajoutez-le depuis les catégories';
       return `<div class="opx-row ${r.sel ? 'ok' : ''}"><img class="opx-q" src="${r.url}" alt=""><div class="opx-main"><div class="opx-st">${st}</div><div class="opx-c">` +
         r.cands.map((c, j) => {
           const inf = cartLineInfo(c.key) || {name: '', price: 0}, stock = getAvailableStock(c.id, c.ci);
           return `<button type="button" class="${r.sel === c.key ? 'on' : ''}" data-r="${i}" data-c="${j}" ${stock <= 0 && r.sel !== c.key ? 'disabled' : ''}><img src="${escapeHtml(c.img)}" alt=""><b>${escapeHtml(inf.name)}</b><small>${stock > 0 ? Number(inf.price).toFixed(0) + ' DA' : 'Rupture'}</small></button>`;
-        }).join('') + '</div>' + (r.state === 'done' && !r.sel && !r.sure && !r.ai ? `<button type="button" class="opx-ai" data-ai="${i}">🔍 Chercher des modèles ressemblants (plus lent)</button>` : '') + '</div></div>';
+        }).join('') + '</div>' + (r.state === 'done' && !r.sel && !r.sure && !r.ai && !r.crossed ? `<button type="button" class="opx-ai" data-ai="${i}">🔍 Chercher des modèles ressemblants (plus lent)</button>` : '') + '</div></div>';
     }).join('');
     w.querySelectorAll('button[data-ai]').forEach(b => b.onclick = () => more(rows[+b.dataset.ai]));
     w.querySelectorAll('button[data-r]').forEach(b => b.onclick = () => { const r = rows[+b.dataset.r]; pick(r, r.cands[+b.dataset.c]); render(); });
@@ -300,14 +342,14 @@
         const u = URL.createObjectURL(f);
         try{
           const im = await load(u), chat = readChat(im);
-          const parts = chat ? chat.tiles.map(b => crop(im, b)) : [crop(im, {x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight})];
+          const parts = chat ? chat.tiles.map(b => Object.assign(crop(im, b), {edge: b.edge})) : [crop(im, {x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight})];
           const fromHere = fresh.length;
           for(const c of parts){
             // captures qui se suivent : la même photo vue 2 fois ne compte qu'une fois (on garde la plus complète)
             const px = pixels(c, P, P), ar = c.width / c.height;
-            const twin = chat && fresh.slice(0, fromHere).find(r => r.chat && Math.max(inside(px, ar, r.px, r.ar), inside(r.px, r.ar, px, ar)) > .9);
+            const twin = chat && fresh.slice(0, fromHere).find(r => r.chat && Math.max(inside(px, ar, r.px, r.ar), inside(r.px, r.ar, px, ar)) > (c.edge || r.im.edge ? .84 : .9));
             if(twin){ if(c.width * c.height > twin.im.width * twin.im.height) Object.assign(twin, {im: c, px, ar, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8)}); continue; }
-            fresh.push({chat: !!chat, px, ar, im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false});
+            fresh.push({file: f, chat: !!chat, px, ar, im: c, url: cropUrl(c, {x: 0, y: 0, w: c.width, h: c.height}).toDataURL('image/jpeg', .8), state: 'wait', cands: [], sel: null, sure: false});
           }
           if(chat && isAlbum(chat.tiles)) hidden = true;
           if(chat && chat.text) texts.push(chat.text);
@@ -325,13 +367,21 @@
         try{
           r.box = photoBox(r.im); const m = await match(r.im, r.box, list);
           if(!live()) return;
-          r.sure = isSure(m); r.cands = r.sure ? [m[0]] : m.filter(x => x.sim >= MAYBE).slice(0, 3);
+          r.crossed = r.chat && crossed(r, m);
+          // photo coupée en haut / en bas d'une capture, déjà comptée sur l'autre capture
+          if(!r.crossed && isSure(m) && r.chat){
+            const o = fresh.slice(0, i).find(x => x.sure && x.file !== r.file && x.cands[0].key === m[0].key && (x.im.edge || r.im.edge));
+            if(o){ r.gone = true; continue; }
+          }
+          r.sure = !r.crossed && isSure(m); r.cands = r.sure ? [m[0]] : m.filter(x => x.sim >= MAYBE).slice(0, 3);
           if(r.sure && getAvailableStock(m[0].id, m[0].ci) > 0) pick(r, m[0]);
         }catch(e){ console.warn('photo commande', e); }
         r.state = 'done'; render(); await tick();
       }
-      const ok = fresh.filter(r => r.sel).length, left = fresh.length - ok;
-      const sum = ok + ' article' + (ok > 1 ? 's' : '') + ' ajouté' + (ok > 1 ? 's' : '') + (left ? ' · ' + left + ' à choisir' : '') + (files.length > MAX ? ' · ' + MAX + ' photos maximum à la fois' : '') + '. ';
+      for(const l of [rows, fresh]) for(let i = l.length - 1; i >= 0; i--) if(l[i].gone) l.splice(i, 1);
+      render();
+      const ok = fresh.filter(r => r.sel).length, bar = fresh.filter(r => r.crossed && !r.sel).length, left = fresh.length - ok - bar;
+      const sum = ok + ' article' + (ok > 1 ? 's' : '') + ' ajouté' + (ok > 1 ? 's' : '') + (left ? ' · ' + left + ' à choisir' : '') + (bar ? ' · ' + bar + ' barré' + (bar > 1 ? 's' : '') + ' (non compté' + (bar > 1 ? 's' : '') + ')' : '') + (files.length > MAX ? ' · ' + MAX + ' photos maximum à la fois' : '') + '. ';
       if(texts.length) say(sum + '⏳ Lecture du texte…');
       const t = await reading;
       say(sum + t + (hidden ? ' ⚠️ Si la 4e photo porte « +2, +3… », ajoutez aussi les photos cachées.' : '') + ' Vérifiez avant d\'enregistrer.');
