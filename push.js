@@ -205,6 +205,11 @@
     const ok = ov.querySelector('#dp-ok'); ok.style.display = ''; ok.onclick = () => ov.remove();
   }
   window.dailyPhotos = dailyPhotos;
+  // bouton « 🔄 Photos du jour » (page Catégories) : confirmation, car les anciennes photos sont remplacées
+  window.dailyPhotosAsk = () => {
+    if(window._dailyRun) return;
+    if(confirm('Remplacer les photos Atelier Stock de la galerie par celles disponibles maintenant ?\n\nGardez l\'app ouverte jusqu\'à la fin.')) dailyPhotos();
+  };
   if(window.isNativeApp){
     try{
       const PN = window.Capacitor.Plugins.PushNotifications;

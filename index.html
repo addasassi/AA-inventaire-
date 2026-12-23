@@ -692,6 +692,10 @@
 #catFolders .qa-title{font-size:11.5px;line-height:1.15;letter-spacing:0;white-space:nowrap;}
 #catFolders .qa-sub{display:none;font-size:10px;margin-top:2px;white-space:nowrap;}
 #catFolders .qa-tile.busy .qa-sub{display:block;}
+#catFolders .qa-daily{grid-column:1 / -1;flex-direction:row;justify-content:center;gap:10px;padding:10px 14px;background:linear-gradient(135deg,#b8459f 0%,#7b2ff7 100%);}
+#catFolders .qa-daily .qa-ico{margin:0;flex:none;}
+#catFolders .qa-daily .qa-title{font-size:15px;}
+#catFolders .qa-daily .qa-sub{display:block;font-size:11.5px;}
 #catFolders .qa-badge{top:4px;right:4px;min-width:20px;height:20px;padding:0 5px;font-size:10.5px;}
 .qa-tile{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;border:0;border-radius:20px;padding:14px 14px 13px;min-height:112px;color:#fff;text-align:left;cursor:pointer;overflow:hidden;font-family:inherit;box-shadow:0 8px 20px -8px rgba(0,0,0,.35);transition:transform .15s ease, box-shadow .15s ease;}
 .qa-tile:active{transform:scale(.96);box-shadow:0 4px 10px -6px rgba(0,0,0,.4);}
@@ -3148,6 +3152,8 @@ function renderCatFolders(){
     + tile('qa-packs', '📦', 'Packs', nPacks ? nPacks + ' pack' + (nPacks > 1 ? 's' : '') : 'Créer un pack', 'openPacksPage()', nPacks)
     + tile('qa-photos', '📸', 'Photos', 'Dispo avec prix', "prepareAvailablePhotos(null, this.querySelector('.qa-sub'))")
     + tile('qa-collage', '🧩', 'Collages', 'Toutes les catégories', "window.prepareCollages && prepareCollages(CATS.slice(), this.querySelector('.qa-sub'))", null, 'btn-collage-all')
+    // 🔄 même opération que la notification de 6:00, à n'importe quelle heure (application Android seulement)
+    + (window.isNativeApp ? tile('qa-daily', '🔄', 'Photos du jour', 'Remplacer la galerie', 'dailyPhotosAsk()', null, 'btn-daily-photos') : '')
     + '</div>';
   wrap.innerHTML = quick + '<div class="folder-grid">' + CATS.map(cat=>{
     const items = products.filter(p=>p.cat===cat);
