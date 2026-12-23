@@ -1111,6 +1111,13 @@ async function tgWebhook(req, env, ctx){
   // une erreur ici renvoie 500 : Telegram renvoie le message plus tard, aucune commande perdue
   const fresh = await fsPatch(path, {id: path.split('/')[1], chat, mid: m.message_id, at: new Date(m.date * 1000).toISOString(), from: String((m.from && m.from.first_name) || ''),
     text, photo, status: 'new'}, false);
+  // emoji seul = fin d'une commande. Si ses infos sont sur une capture (pas de numéro écrit), on prévient ici.
+  if(fresh && !photo && !/[\p{L}\p{N}]/u.test(text.replace(/[\u20E3\uFE0F]/g, '')) && /\p{Extended_Pictographic}/u.test(text)) ctx.waitUntil((async () => {
+    const prev = await fsGetDoc(`tgMsgs/${chat.replace('-', 'g')}_${String(m.message_id - 1).padStart(10, '0')}`);
+    if(!prev || !prev.photo || TG_PHONE.test(prev.text || '')) return;
+    await tg(env, 'setMessageReaction', {chat_id: m.chat.id, message_id: m.message_id, reaction: [{type: 'emoji', emoji: '👍'}]}).catch(() => {});
+    await pushNotify([{id: 'tg-' + m.message_id, title: '📥 Commande à confirmer', body: 'Commande en photo (capture)', kind: 'order'}]);
+  })().catch(() => {}));
   if(fresh && TG_PHONE.test(text)) ctx.waitUntil(Promise.all([
     tg(env, 'setMessageReaction', {chat_id: m.chat.id, message_id: m.message_id, reaction: [{type: 'emoji', emoji: '👍'}]}).catch(() => {}),
     pushNotify([{id: 'tg-' + m.message_id, title: '📥 Commande à confirmer', body: text.replace(/\s+/g, ' ').slice(0, 90), kind: 'order'}]).catch(() => {})]));

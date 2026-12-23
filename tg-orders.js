@@ -10,7 +10,7 @@
   const API = 'https://atelier-zr.mohammedsassiadda.workers.dev';
   const PHONE = /(?:\+?213|0)[\s.\-]*[5-7](?:[\s.\-]*\d){8}/g;
   const phones = t => [...new Set((String(t || '').match(PHONE) || []).map(x => x.replace(/\D/g, '').slice(-9)))];
-  const isSep = m => { if(m.photo) return false; const t = String(m.text || '').trim(); if(!t || /[\p{L}\p{N}]/u.test(t.replace(/[\u20E3\uFE0F]/g, ''))) return false; return /^[-_=*.~•—\s]{3,}$/.test(t) || (t.match(/\p{Extended_Pictographic}/gu) || []).length >= 2; };
+  const isSep = m => { if(m.photo) return false; const t = String(m.text || '').trim(); if(!t || /[\p{L}\p{N}]/u.test(t.replace(/[\u20E3\uFE0F]/g, ''))) return false; return /^[-_=*.~•—\s]{3,}$/.test(t) || (t.match(/\p{Extended_Pictographic}/gu) || []).length >= 1; };
   const live = m => m.status === 'new' || (m.status === 'saving' && Date.now() - (m.savingAt || 0) > 120000);
 
   function group(msgs){
@@ -54,11 +54,11 @@
     badge(l.length);
     box.innerHTML = '<div class="tg-h">📥 À confirmer <b>' + l.length + '</b></div>' + l.map((g, i) => {
       let r = {}; try{ r = window.smartParseOrder ? window.smartParseOrder(textOf(g)) : {}; }catch(e){}
-      const ok = g.phones.length && g.photos.length, when = new Date(g.msgs[0].at);
+      const ok = g.phones.length && g.photos.length,  when = new Date(g.msgs[0].at);
       return `<div class="tg-card ${ok ? '' : 'part'}"><div class="tg-ph">${g.photos.slice(0, 4).map(m => `<img data-m="${esc(m.id)}" alt="">`).join('')}${g.photos.length > 4 ? '<span>+' + (g.photos.length - 4) + '</span>' : ''}</div>
-        <div class="tg-n">${esc(r.name || 'Cliente')} ${r.phone ? '<bdi>' + esc(r.phone) + '</bdi>' : ''}</div>
+        <div class="tg-n">${esc(r.name || (g.phones.length ? 'Cliente' : 'Commande en photo'))} ${r.phone ? '<bdi>' + esc(r.phone) + '</bdi>' : ''}</div>
         <div class="tg-s">${esc([r.commune, r.wilaya].filter(Boolean).join(', '))}${r.wilaya ? ' · ' + (r.deliveryType === 'stopdesk' ? 'Stop Desk' : 'Domicile') + ' · ' : ''}${when.toLocaleTimeString('fr', {hour: '2-digit', minute: '2-digit'})}${g.msgs[0].from ? ' · ' + esc(g.msgs[0].from) : ''}</div>
-        ${ok ? '' : `<div class="tg-w">⚠️ ${!g.phones.length ? 'Pas de numéro dans le texte' : 'Pas de photo'}</div>`}
+        ${ok ? '' : `<div class="tg-w">⚠️ ${!g.phones.length ? 'Infos à lire sur la capture (à l\'ouverture)' : 'Pas de photo'}</div>`}
         <div class="tg-b"><button type="button" class="tg-go" data-a="open" data-i="${i}">Ouvrir et confirmer</button>${i < l.length - 1 ? `<button type="button" data-a="join" data-i="${i}" title="Même cliente que la commande précédente">🔗 Fusionner</button>` : ''}<button type="button" data-a="del" data-i="${i}" aria-label="Ignorer">🗑️</button></div></div>`;
     }).join('');
     box.querySelectorAll('img[data-m]').forEach(im => { const m = msgs.find(x => x.id === im.dataset.m); photo(m, true).then(b => { im.src = URL.createObjectURL(b); im.onload = () => URL.revokeObjectURL(im.src); }).catch(() => { im.alt = '📷'; }); });

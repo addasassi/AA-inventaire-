@@ -174,8 +174,8 @@
   function readChat(im){
     const W0 = im.naturalWidth || im.width, H0 = im.naturalHeight || im.height;
     if(H0 / W0 < 1.2) return null;
-    const k = Math.min(1, 1080 / W0), W = Math.round(W0 * k), H = Math.round(H0 * k);
-    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d', {willReadFrequently: true}); cx.drawImage(im, 0, 0, W, H);
+    const k = W0 < 380 ? 1 : 1080 / W0, W = Math.round(W0 * k), H = Math.round(H0 * k);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d', {willReadFrequently: true}); cx.imageSmoothingQuality = 'high'; cx.drawImage(im, 0, 0, W, H);   // Telegram réduit les captures (≈ 580 px) : même échelle pour tout le monde
     const a = cx.getImageData(0, 0, W, H).data;
     // fond de discussion reconnu sur le bord gauche + une bulle quelque part
     let T = null;
@@ -227,7 +227,13 @@
     // photos collées (album) : séparées par une fine ligne de la couleur de la bulle
     const cut = (x0, y0, x1, y1, depth) => {
       if(x1 - x0 < min || y1 - y0 < min) return;
-      const line = (n, m, at) => { const o = []; for(let i = 0; i < n; i++){ let c = 0, t = 0; for(let j = 4; j < m - 4; j += 3){ t++; if(isBub(at(i, j)) || isBg(at(i, j))) c++; } if(c / t > .93) o.push(i); } return o; };
+      const share = (i, m, at, f) => { let c = 0, t = 0; for(let j = 4; j < m - 4; j += 3){ t++; if(f(at(i, j))) c++; } return c / t; };
+      // capture réduite (Telegram) : la ligne de séparation est floue → plus de tolérance, mais elle doit trancher avec ses voisines
+      const blur = i => T.bubble.some(c => near(a, i, c, T.t * 4)), soft = k > 1.2;
+      const line = (n, m, at) => { const o = []; for(let i = 0; i < n; i++){
+        if(share(i, m, at, q => isBub(q) || isBg(q)) > .93) o.push(i);
+        else if(soft && i > 8 && i < n - 8 && share(i, m, at, blur) > .9 && share(i - 7, m, at, blur) < .7 && share(i + 7, m, at, blur) < .7) o.push(i);
+      } return o; };
       const endOf = l => { let e = l[0]; for(const i of l) if(i - e <= 4) e = i; return e; };   // fin de la 1re séparation seulement
       const go = (l, n) => l.filter(i => i > min * .8 && i < n - min * .8);
       const vs = go(line(x1 - x0, y1 - y0, (i, j) => ((y0 + j) * W + x0 + i) * 4), x1 - x0);
