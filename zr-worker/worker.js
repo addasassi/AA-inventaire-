@@ -612,7 +612,7 @@ async function pushSubs(){
     const r = await fetch(`${FS}/pushSubs?pageSize=300&key=${FS_KEY}` + (tok ? '&pageToken=' + encodeURIComponent(tok) : ''));
     if(!r.ok) break;
     const j = await r.json();
-    (j.documents || []).forEach(d => { const f = fromFs({mapValue: {fields: d.fields || {}}}); if(f.endpoint || f.fcm) out.push({id: d.name.split('/').pop(), endpoint: f.endpoint || '', fcm: f.fcm || '', user: String(f.user || '')}); });
+    (j.documents || []).forEach(d => { const f = fromFs({mapValue: {fields: d.fields || {}}}); if(f.endpoint || f.fcm) out.push({id: d.name.split('/').pop(), endpoint: f.endpoint || '', fcm: f.fcm || '', user: String(f.user || ''), chan: String(f.chan || '')}); });
     tok = j.nextPageToken || '';
   } while(tok);
   return out;
@@ -668,6 +668,10 @@ async function fcmSaveDiag(){
     await fsSetDoc('meta/pushLog', {list: JSON.stringify(list.slice(0, 30))});
   }catch(e){}
 }
+/* 🛒 commandes du site : catégorie Android à part (« site_son » = avec son spécial, APK ≥ 1.0.10 ; « site » = ancien APK),
+   couleur verte et bannière → on les reconnaît sans ouvrir. Un téléphone sans cette catégorie reçoit sur « atelier ». */
+const SITE_CHANS = ['site', 'site_son'], SITE_BANNER = 'https://addasassi.github.io/AA-inventaire-/notif-site.png';
+const siteItem = (id, num, body) => ({id, kind: 'site', ttl: 24 * 3600, image: SITE_BANNER, title: '🛒 SITE · Nouvelle commande' + (num ? ' ' + num : ''), body});
 async function fcmSend(subs, items){
   if(!subs.length || !items.length) return;
   fcmItems = items.map(x => String(x.title || '') + ' : ' + String(x.body || '').slice(0, 40)).join(' | ').slice(0, 300);
@@ -681,10 +685,10 @@ async function fcmSend(subs, items){
         const r = await fetch(`https://fcm.googleapis.com/v1/projects/${a.project}/messages:send`, {method: 'POST',
           headers: {Authorization: 'Bearer ' + a.token, 'Content-Type': 'application/json'},
           body: JSON.stringify({message: {token: s.fcm,
-            notification: {title: String(x.title || 'Atelier Stock'), body: String(x.body || '')},
+            notification: {title: String(x.title || 'Atelier Stock'), body: String(x.body || ''), ...(x.image ? {image: x.image} : {})},
             data: {id: String(x.id || ''), kind: String(x.kind || '')},
-            android: {priority: 'HIGH', ttl: (x.ttl || 3600) + 's', notification: {channel_id: 'atelier', tag: String(x.id || ''), sound: 'default',
-              default_vibrate_timings: true, notification_priority: 'PRIORITY_MAX', visibility: 'PUBLIC', icon: 'ic_stat_notify', color: '#BC4FA0'}}}})});
+            android: {priority: 'HIGH', ttl: (x.ttl || 3600) + 's', notification: {channel_id: x.kind === 'site' && SITE_CHANS.includes(s.chan) ? s.chan : 'atelier', tag: String(x.id || ''), sound: 'default',
+              default_vibrate_timings: true, notification_priority: 'PRIORITY_MAX', visibility: 'PUBLIC', icon: 'ic_stat_notify', color: x.kind === 'site' ? '#1F8A4C' : '#BC4FA0'}}}})});
         if(r.ok) fcmLast.ok++;
         if(!r.ok){
           const t = await r.text();
@@ -745,12 +749,14 @@ async function pushTick(){
       body: JSON.stringify({structuredQuery: {from: [{collectionId: 'orders'}],
         where: {fieldFilter: {field: {fieldPath: 'createdAt'}, op: 'GREATER_THAN', value: {stringValue: st.lastOrderAt}}},
         orderBy: [{field: {fieldPath: 'createdAt'}, direction: 'ASCENDING'}],
-        select: {fields: ['customer', 'total', 'createdBy', 'createdAt', 'source'].map(f => ({fieldPath: f}))}, limit: 20}})});
+        select: {fields: ['customer', 'total', 'createdBy', 'createdAt', 'source', 'site'].map(f => ({fieldPath: f}))}, limit: 20}})});
     if(r.ok){
       const rows = (await r.json()).filter(x => x.document).map(x => ({...fromFs({mapValue: {fields: x.document.fields || {}}}), _id: x.document.name.split('/').pop()}));
       rows.forEach(o => {
         const c = o.customer || {};
-        items.push({id: 'o-' + o._id, title: o.source === 'shopify' || o.source === 'site' ? '🛍️ Nouvelle commande du site' : '🛍️ Nouvelle commande',
+        if(o.source === 'site') items.push(siteItem('o-' + o._id, (o.site && o.site.name) || '',
+          (c.name || 'Cliente') + (c.wilaya ? ' (' + c.wilaya + ')' : '') + ' — ' + Math.round(Number(o.total) || 0) + ' DA · à confirmer 📞'));
+        else items.push({id: 'o-' + o._id, title: o.source === 'shopify' ? '🛍️ Nouvelle commande du site' : '🛍️ Nouvelle commande',
           body: (c.name || 'Cliente') + (c.wilaya ? ' (' + c.wilaya + ')' : '') + ' — ' + Math.round(Number(o.total) || 0) + ' DA' + (o.createdBy ? ' · par ' + o.createdBy : ''), kind: 'order'});
         if(o.createdAt > lastOrderAt) lastOrderAt = o.createdAt;
       });
@@ -1645,7 +1651,9 @@ export default {
       const b = await req.json().catch(() => ({}));
       if(b.fcm && typeof b.fcm === 'string' && b.fcm.length > 20 && b.fcm.length < 4096){   // 📱 APK Android
         const id = 'f' + b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(b.fcm))).slice(0, 31);
-        await fsSetDoc('pushSubs/' + id, {fcm: b.fcm, user: String(b.user || ''), at: new Date().toISOString()});
+        const chan = SITE_CHANS.includes(b.chan) ? b.chan : '';
+        await fsSetDoc('pushSubs/' + id, {fcm: b.fcm, user: String(b.user || ''), chan, at: new Date().toISOString()});
+        if(chan && b.siteTest) ctx.waitUntil(fcmSend([{id, fcm: b.fcm, chan}], [siteItem('ex-' + Date.now(), '', 'Exemple : voilà à quoi ressemblera une commande du site.')]));
         if(b.test) ctx.waitUntil(pushNotify([{title: '✅ Notifications activées', body: 'Vous recevrez les ruptures, nouvelles commandes et « Ne répond pas » même app fermée.', kind: 'test'}], [{id, fcm: b.fcm}]));
         return json({ok: true, fcm: !!FCM_SA});
       }

@@ -88,6 +88,16 @@
   // canal « Atelier Stock » : son + vibration + bandeau en haut de l'écran
   const CH = {id: 'atelier', name: 'Atelier Stock', description: 'Commandes, ruptures, Ne répond pas', importance: 5, visibility: 1, vibration: true, lights: true, lightColor: '#BC4FA0'};
   try{ (PN || LN).createChannel(CH).catch(() => {}); }catch(e){}
+  // 🛒 commandes du site : catégorie à part, avec son spécial si l'APK contient le fichier (≥ 1.0.10)
+  window.siteChannel = (async () => {
+    try{
+      let build = 0; try{ build = Number((await P.App.getInfo()).build) || 0; }catch(e){}
+      const son = build >= 110, id = son ? 'site_son' : 'site';
+      await (PN || LN).createChannel({id, name: '🛒 Commandes du site', description: 'Nouvelles commandes passées sur aavetements.com', importance: 5, visibility: 1, vibration: true, lights: true, lightColor: '#1F8A4C', ...(son ? {sound: 'site_commande.wav'} : {})});
+      if(son) (PN || LN).deleteChannel({id: 'site'}).catch(() => {});   // l'ancienne catégorie sans son spécial
+      return id;
+    }catch(e){ return ''; }
+  })();
 
   /* ---------- nouvelle version de l'APK (code Android) : proposer de l'installer ---------- */
   setTimeout(async () => {

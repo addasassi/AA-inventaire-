@@ -54,11 +54,12 @@
           const user = (typeof currentUser !== 'undefined' && currentUser && currentUser.name) || '';
           const stale = Date.now() - Number(get('pushAt') || 0) > 3 * 86400000;
           const fresh = get('pushFcm') !== t.value;
-          if(!(fresh || nativeTest || stale || get('pushUser') !== user)) return;
+          const chan = (await window.siteChannel) || '', newChan = !!chan && get('pushChan') !== chan;   // 🛒 catégorie « Commandes du site »
+          if(!(fresh || nativeTest || stale || newChan || get('pushUser') !== user)) return;
           try{
             const r = await fetch(API + '/push/sub', {method: 'POST', headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({fcm: t.value, user, test: !!(fresh || nativeTest)})});
-            if(r.ok){ set('pushFcm', t.value); set('pushUser', user); set('pushAt', String(Date.now())); }
+              body: JSON.stringify({fcm: t.value, user, chan, siteTest: newChan || nativeTest, test: !!(fresh || nativeTest)})});
+            if(r.ok){ set('pushFcm', t.value); set('pushChan', chan); set('pushUser', user); set('pushAt', String(Date.now())); }
           }catch(e){}
           nativeTest = false;
         });
@@ -216,6 +217,7 @@
       PN.addListener('pushNotificationActionPerformed', a => {
         const d = (a && a.notification && a.notification.data) || {};
         if(d.kind === 'photos') setTimeout(dailyPhotos, 800);
+        if(d.kind === 'site' && window.openSiteOrder) window.openSiteOrder(String(d.id || '').replace(/^(o|ex)-/, ''));
       });
       // app ouverte : le module Android affiche déjà la notification reçue (presentationOptions « alert ») → ne pas la refaire ici (doublon)
       // app ouverte au moment de l'heure : bandeau pour lancer

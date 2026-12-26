@@ -84,7 +84,8 @@ async function onPush(){
     if(mute[x.kind] && mute[x.kind] > now) continue;
     await self.registration.showNotification(x.title || 'Atelier Stock', {
       body: x.body || '', icon: 'icon-192.png', badge: 'icon-192.png', tag: x.id,
-      vibrate: x.kind === 'rupture' ? [300, 150, 300, 150, 500] : [200, 100, 200], requireInteraction: x.kind === 'rupture' || x.kind === 'nrp'
+      ...(x.kind === 'site' ? {image: 'notif-site.png'} : {}),
+      vibrate: x.kind === 'rupture' ? [300, 150, 300, 150, 500] : x.kind === 'site' ? [120, 60, 120, 60, 120, 60, 500] : [200, 100, 200], requireInteraction: x.kind === 'rupture' || x.kind === 'nrp' || x.kind === 'site'
     });
   }
   seen = seen.concat(fresh.map(x => x.id)).slice(-200);

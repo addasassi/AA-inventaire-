@@ -2435,15 +2435,16 @@ function scanBeep(ok = true){
 window.scanBeep = scanBeep;
 // débloque le son au premier toucher (sinon le bip de la caméra peut rester muet sur Android/iPhone)
 document.addEventListener('pointerdown', ()=>{ getAudioCtx(); }, {capture:true, passive:true});
-function playNotifTone(){
+function playNotifTone(site){
   const ctx = getAudioCtx();
   if(!ctx) return;
   try{
-    [0, 0.16].forEach((delay, i)=>{
+    // 🛒 commande du site : petite mélodie « caisse », différente des autres alertes
+    (site ? [0, 0.1, 0.2, 0.34, 0.8, 0.92] : [0, 0.16]).forEach((delay, i)=>{
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.value = i === 0 ? 880 : 1175;
+      osc.frequency.value = site ? [1046, 1318, 1568, 2093, 1568, 2093][i] : i === 0 ? 880 : 1175;
       gain.gain.setValueAtTime(0.0001, ctx.currentTime + delay);
       gain.gain.exponentialRampToValueAtTime(0.28, ctx.currentTime + delay + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + delay + 0.28);
@@ -2466,8 +2467,8 @@ function haptic(pattern){
   try{ if(navigator.vibrate) navigator.vibrate(pattern); }catch(e){}
 }
 // alerte (nouvelle commande, rappel…) : son, vibration ou rien selon le mode
-function alertNotif(){
-  if(soundMode === 'sound') playNotifTone();
+function alertNotif(site){
+  if(soundMode === 'sound') playNotifTone(site === true);
   else haptic([200,100,200]);
 }
 function updateSoundIcon(){
@@ -2597,13 +2598,14 @@ async function notifyRupture(names, imgs){
 }
 async function notifyNewOrder(o){
   if(!notifPrefEnabled()) return;
-  alertNotif();
-  const title = '🛍️ Nouvelle commande';
+  const site = o.source === 'site';
+  alertNotif(site);
+  const title = site ? '🛒 SITE · Nouvelle commande ' + ((o.site && o.site.name) || '') : '🛍️ Nouvelle commande';
   const who = o.createdBy || 'Un membre de l\'équipe';
-  const body = who + ' a ajouté une commande — ' + (o.customer && o.customer.name ? o.customer.name + ' — ' : '') + Number(o.total||0).toFixed(0) + ' DA';
+  const body = (site ? '' : who + ' a ajouté une commande — ') + (o.customer && o.customer.name ? o.customer.name + ' — ' : '') + Number(o.total||0).toFixed(0) + ' DA';
   try{
     if(!('Notification' in window) || Notification.permission !== 'granted') return;   // son seulement
-    if(window.pushMute) window.pushMute('order');
+    if(window.pushMute) window.pushMute(site ? 'site' : 'order');
     if('serviceWorker' in navigator && navigator.serviceWorker.ready){
       const reg = await navigator.serviceWorker.ready;
       reg.showNotification(title, {

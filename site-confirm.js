@@ -406,6 +406,18 @@
     on('[data-wa]', b => send(o, b.dataset.wa, 'wa')); on('[data-sms]', b => send(o, b.dataset.sms, 'sms')); on('[data-cp]', b => send(o, b.dataset.cp, 'copy'));
   }
 
+  /* 🔔 toucher la notification « SITE » : cette page s'ouvre sur la bonne commande (attend la connexion et les données) */
+  window.openSiteOrder = id => {
+    let n = 0;
+    const t = setInterval(() => {
+      if(++n > 80) return clearInterval(t);
+      const b = document.querySelector('.tab-btn[data-tab="siteconfirm"]'); if(!b || !me() || !all().length) return;
+      const o = all().find(x => x.id === id);
+      if(!active()) b.click();
+      if(o || n > 30){ clearInterval(t); if(o && !done(o)) open(id); }
+    }, 400);
+  };
+
   /* ---------- mise à jour automatique + rappels ---------- */
   function badge(){
     const b = document.getElementById('sc-badge'); if(!b) return;
