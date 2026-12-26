@@ -7,7 +7,7 @@
 (function(){
   // APK avec fichiers intégrés : la mise à jour est gérée par native.js (paquet « web »)
   if(window.isBundledApp) return;
-  const FILES = [location.pathname, 'native.js', 'shopify-sync.js', 'zr-bureaux.js', 'zr-sync.js', 'app-update.js', 'app-back.js', 'select-search.js', 'stats.js', 'phone-check.js', 'returns.js', 'hand.js', 'zr-suivi.js', 'order-parse.js', 'swap.js', 'verify.js', 'push.js', 'myorders.js', 'team-tools.js', 'collage.js', 'packs.js', 'cat-tools.js'];
+  const FILES = [location.pathname, 'native.js', 'shopify-sync.js', 'zr-bureaux.js', 'zr-sync.js', 'app-update.js', 'app-back.js', 'select-search.js', 'stats.js', 'phone-check.js', 'returns.js', 'hand.js', 'zr-suivi.js', 'order-parse.js', 'swap.js', 'verify.js', 'push.js', 'myorders.js', 'team-tools.js', 'collage.js', 'packs.js', 'cat-tools.js', 'order-photos.js', 'tg-orders.js', 'site-confirm.js'];
   const base = {};
   let shown = false;
 

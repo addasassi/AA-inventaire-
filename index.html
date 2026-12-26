@@ -160,6 +160,7 @@
     color:var(--rose);cursor:pointer;display:flex;align-items:center;justify-content:center;
   }
   .tab-btn svg{width:19px;height:19px;}
+  .tab-btn[data-tab="ajout"]{display:none !important;}   /* retiré du menu : on ajoute un article depuis sa catégorie dans Inventaire */
   .tab-btn.active{background:rgba(255,255,255,0.16);color:var(--cream);}
   /* Bouton « + Nouvelle commande » bien visible (vert) */
   #btn-new-order, #dash-btn-order{background:#1f9d55 !important;border-color:#1f9d55 !important;color:#fff !important;
@@ -5503,7 +5504,7 @@ async function saveEditedOrder(){
   o.profit = total - o.costTotal;
   o.deferred = eoIsDeferred;
   o.deferredDate = eoIsDeferred ? eoDeferredDate : '';
-  if(window.zrPrepareOrder && !((o.swapHold || o.verify) && !(o.zr && o.zr.parcelId))) window.zrPrepareOrder(o);   // 🔁 retenue pour un swap : pas d'envoi auto
+  if(window.zrPrepareOrder && !((o.swapHold || o.verify || o.toConfirm) && !(o.zr && o.zr.parcelId))) window.zrPrepareOrder(o);   // 🔁 retenue pour un swap : pas d'envoi auto
   const orderSaved = await saveOrderDoc(o);
   if(!orderSaved){
     toast('Échec — la commande n\'a pas été enregistrée (le stock, lui, est à jour), réessayez', true);
@@ -6700,5 +6701,6 @@ boot();
 <script src="cat-tools.js"></script>
 <script src="order-photos.js"></script>
 <script src="tg-orders.js"></script>
+<script src="site-confirm.js"></script>
 </body>
 </html>
