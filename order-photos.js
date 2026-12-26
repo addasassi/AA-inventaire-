@@ -337,6 +337,7 @@
     return [...best.values()].filter(x => x.sim >= .45).sort((a, b) => b.sim - a.sim).slice(0, 3);
   }
 
+  const both2 = (a, aAr, b, bAr, fast) => Math.max(inside(a, aAr, b, bAr, fast), inside(b, bAr, a, aAr, fast));
   // sûr : très proche, et nettement devant le 2e (deux couleurs qui se ressemblent → on demande)
   const isSure = m => { const a = m[0] ? m[0].sim : 0, g = a - (m[1] ? m[1].sim : 0); return (a >= SURE && g >= GAP) || (a >= .8 && g >= .12); };
   const inCart = k => Number(cart[k]) || 0;
@@ -351,7 +352,7 @@
   function render(){
     const w = document.getElementById('op-rows'); if(!w) return;
     w.innerHTML = rows.map((r, i) => {
-      const st = r.state === 'wait' ? '⏳ Analyse…' : r.sel ? '✅ Dans le panier' : r.crossed ? '🚫 Barré : non compté' : r.sure ? '⚠️ Trouvé, mais en rupture de stock'
+      const st = r.state === 'wait' ? '⏳ Analyse…' : r.sel ? (r.mem && r.cands[0] && r.sel === r.cands[0].key ? '🧠 Appris · dans le panier' : '✅ Dans le panier') : r.crossed ? '🚫 Barré : non compté' : r.sure ? '⚠️ Trouvé, mais en rupture de stock'
         : r.cands.length ? '👉 Choisissez le bon modèle' : '❌ Introuvable : ajoutez-le depuis les catégories';
       return `<div class="opx-row ${r.sel ? 'ok' : ''}"><img class="opx-q" src="${r.url}" alt=""><div class="opx-main"><div class="opx-st">${st}</div><div class="opx-c">` +
         r.cands.map((c, j) => {
@@ -416,6 +417,10 @@
           if(o){ r.gone = true; continue; }
         }
         r.sure = !r.crossed && isSure(m); r.cands = r.sure ? [m[0]] : m.filter(x => x.sim >= MAYBE).slice(0, 3);
+        // 🧠 photo déjà corrigée par l'équipe : le modèle retenu passe avant la comparaison (sauf si le stock colle encore mieux)
+        const mm = !r.crossed && window.tgLearn ? window.tgLearn.photo(pixels(r.im, P, P, r.box), r.box.w / r.box.h) : null;
+        if(mm && mm.sure && (mm.sim >= .97 || !m[0] || mm.sim >= m[0].sim)){ r.sure = true; r.cands = [mm.cand]; r.mem = mm.id; }
+        else if(mm && !r.sure){ r.cands = [mm.cand].concat(r.cands.filter(x => x.key !== mm.cand.key)).slice(0, 3); }
         h.row(r, m);
       }catch(e){ console.warn('photo commande', e); }
       r.state = 'done'; h.done(); await tick();
@@ -434,7 +439,7 @@
       let reading = Promise.resolve('');
       const s = await scan(files, {live, say, done: render,
         found: (f, texts) => { rows = rows.concat(f); render(); if(texts.length) reading = readText(texts); },   // texte lu en même temps que les photos
-        row: (r, m) => { if(r.sure && getAvailableStock(m[0].id, m[0].ci) > 0) pick(r, m[0]); }});
+        row: (r, m) => { const c = r.cands[0]; if(r.sure && c && getAvailableStock(c.id, c.ci) > 0) pick(r, c); }});
       if(!s) return;
       const fresh = s.fresh, texts = s.texts, hidden = s.hidden;
       rows = rows.filter(r => !r.gone); render();
@@ -453,7 +458,7 @@
     const t = await reading;
     const thumb = async (src, w, q) => { const im = await load(src), c = document.createElement('canvas'), k = Math.min(1, w / im.naturalWidth); c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', q); };
     const rows = [];
-    for(const r of s.fresh) rows.push({t: await thumb(r.url, 110, .65), s: r.crossed ? 'bar' : r.sure ? 'sure' : r.cands.length ? 'ask' : 'none', key: r.sure ? r.cands[0].key : '', cands: r.cands.map(c => ({key: c.key, g: sig(c.img)}))});
+    for(const r of s.fresh) rows.push({t: await thumb(r.url, 110, .65), s: r.crossed ? 'bar' : r.sure ? 'sure' : r.cands.length ? 'ask' : 'none', key: r.sure ? r.cands[0].key : '', ...(r.mem ? {m: r.mem} : {}), cands: r.cands.map(c => ({key: c.key, g: sig(c.img)}))});
     return {rows, text: t.text, ocrFail: !t.text && t.res.some(j => !j || !j.ok), shot: shot && t.text ? await thumb(shot, 560, .6) : '', hidden: s.hidden};
   }
 
@@ -487,5 +492,8 @@
     if(typeof home === 'function') window.showOrdersHome = function(){ reset(); return home.apply(this, arguments); };
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
-  window.orderPhotos = {run, reset, analyze, sig, _chat: async u => readChat(await load(u)), _match: async (url) => { const im = await load(url), l = stockPhotos(); await prepareStock(l, () => {}); const b = photoBox(im); const m = await match(im, b, l); return {box: b, sure: isSure(m), top: m.slice(0, 3).map(x => [x.key, +x.sim.toFixed(3)])}; }};
+  // empreinte d'une photo (sans ses bandes unies) et comparaison : utilisées par la mémoire des corrections
+  const fp = async url => { const im = await load(url), b = photoBox(im); return {px: Uint8Array.from(pixels(im, P, P, b)), ar: b.w / b.h}; };
+  const linesNow = () => rows.filter(r => r.state === 'done').map(r => ({t: r.url, s: r.crossed ? 'bar' : r.sure && r.cands[0] && r.sel === r.cands[0].key ? 'sure' : r.sure ? 'fix' : r.cands.length ? 'ask' : 'none', key: r.sel || (r.sure && r.cands[0] ? r.cands[0].key : '')}));
+  window.orderPhotos = {run, reset, analyze, sig, _fp: fp, _cmp: both2, lines: linesNow, _chat: async u => readChat(await load(u)), _match: async (url) => { const im = await load(url), l = stockPhotos(); await prepareStock(l, () => {}); const b = photoBox(im); const m = await match(im, b, l); return {box: b, sure: isSure(m), top: m.slice(0, 3).map(x => [x.key, +x.sim.toFixed(3)])}; }};
 })();

@@ -6647,7 +6647,7 @@ function applyImportedOrder(r){
     if(r.wilaya){
       document.getElementById('o-wilaya').value = r.wilaya;
       refreshCommuneOrOfficeOptions();
-      if(r.officeOption) document.getElementById('o-commune').value = r.officeOption;
+      if(r.officeOption) setSelectValueOrCustom(document.getElementById('o-commune'), r.officeOption);
     }
   } else {
     const wSel = document.getElementById('o-wilaya');
@@ -6695,6 +6695,7 @@ boot();
 <script src="hand.js"></script>
 <script src="zr-suivi.js"></script>
 <script src="order-parse.js"></script>
+<script src="tg-learn.js"></script>
 <script src="swap.js"></script>
 <script src="verify.js"></script>
 <script src="push.js"></script>

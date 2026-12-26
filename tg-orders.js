@@ -50,6 +50,7 @@
 
   /* ---------- préparation d'avance ---------- */
   const V = 1;                                              // change si la lecture s'améliore : tout est relu
+  let base = null;                                          // ce que le formulaire montrait juste après le remplissage (pour repérer les corrections)
   let drafts_ = new Map(), preparing = null, failed = new Map(), saving = false, taken = false;
   const gid = g => g.msgs[0].id;
   const gsig = g => V + '|' + window.orderPhotos.sig(g.msgs.map(m => m.id + (m.text || '')).join('|'));
@@ -104,6 +105,10 @@
   }
 
   let lastHtml = '';
+  function memLine(d, i){
+    const l = d.rows.filter(r => r.m && r.key).map(r => ({id: r.m, t: 'Photo → ' + (cartLineInfo(r.key) || {name: '?'}).name})).concat(d.info.mem || []);
+    return l.map(x => `<div class="tg-mem"><span dir="ltr">🧠 Appris : ${esc(x.t)}</span><button type="button" data-forget="${i}|${esc(x.id)}">Oublier</button></div>`).join('');
+  }
   function render(){
     const box = document.getElementById('tg-box'); if(!box) return;
     const l = drafts().reverse(); box.style.display = l.length ? '' : 'none';
@@ -124,18 +129,21 @@
         <div class="tg-s">${f.delivery === 'stopdesk' ? '🏢 Bureau ' + esc(f.office || '?') : '🏠 ' + esc(f.commune || 'Commune ?')} · ${esc(f.wilaya || 'Wilaya ?')}</div>${f.delivery !== 'stopdesk' && f.address ? `<div class="tg-s"><bdi>${esc(f.address)}</bdi></div>` : ''}${d.note ? `<div class="tg-s">📝 <bdi>${esc(d.note)}</bdi></div>` : ''}
         ${d.shot ? `<details class="tg-shot"><summary>📸 Lu sur la capture : comparer</summary><img src="${esc(d.shot)}" alt=""></details>` : ''}
         <div class="tg-its">${items}</div>${ask}
+        ${memLine(d, i)}
         <label class="tg-tot">Total à encaisser <input type="number" inputmode="numeric" data-total="${i}" value="${v.total || ''}" placeholder="${v.sum} + livraison"> DA</label>
         ${v.miss.length ? `<div class="tg-w miss">Il manque : ${esc(v.miss.join(', '))}</div>` : ''}${v.warn.map(w => `<div class="tg-w">⚠️ ${esc(w)}</div>`).join('')}
         <button type="button" class="tg-go" data-a="confirm" data-i="${i}" ${ok ? '' : 'disabled'}>✅ Confirmer et envoyer à ZR</button>
         <div class="tg-b"><button type="button" data-a="edit" data-i="${i}">✏️ Modifier</button>${tools}</div><div class="tg-from">${from}</div></div>`;
     }).join('');
     badge(l.length, ready);
-    const full = '<div class="tg-h">📥 À confirmer <b>' + l.length + '</b></div>' + html;
+    const full = '<div class="tg-h">📥 À confirmer <b>' + l.length + '</b>' + (window.tgLearn ? '<button type="button" class="tg-brain">🧠 Mémoire</button>' : '') + '</div>' + html;
     if(full === lastHtml) return;                              // rien de neuf : on ne casse pas une saisie en cours
     if(document.activeElement && document.activeElement.dataset && document.activeElement.dataset.total !== undefined && box.contains(document.activeElement)) return;
     lastHtml = full; box.innerHTML = full;
     box.querySelectorAll('button[data-a]').forEach(b => b.onclick = () => ({open, join, del, confirm: confirmOne, edit})[b.dataset.a](l[+b.dataset.i]));
-    box.querySelectorAll('button[data-pick]').forEach(b => b.onclick = () => { const [i, n, key] = b.dataset.pick.split('|'), d = draftOf(l[+i]); if(!d) return; const r = d.rows[+n]; if(!key) r.skip = true; else r.key = r.key === key ? '' : key; keep(d); });
+    box.querySelectorAll('button[data-pick]').forEach(b => b.onclick = () => { const [i, n, key] = b.dataset.pick.split('|'), d = draftOf(l[+i]); if(!d) return; const r = d.rows[+n]; if(!key) r.skip = true; else r.key = r.key === key ? '' : key; r.u = true; keep(d); });
+    box.querySelectorAll('button[data-forget]').forEach(b => b.onclick = () => { const [i, id] = b.dataset.forget.split('|'); b.disabled = true; forgetOne(l[+i], id); });
+    { const b = box.querySelector('.tg-brain'); if(b) b.onclick = () => window.tgLearn.panel(); }
     box.querySelectorAll('input[data-total]').forEach(x => { x.onchange = () => { const d = draftOf(l[+x.dataset.total]); if(!d) return; d.total = Number(x.value) || 0; x.blur(); keep(d); }; x.onblur = () => setTimeout(render, 50); });
   }
   function keep(d){ render(); db.collection('tgDrafts').doc(d.id).set(clean(d)).catch(() => toast('Choix non enregistré : vérifiez la connexion', true)); }
@@ -156,6 +164,7 @@
       for(let i = 0; i < 80 && code && !zrHubsCache[code]; i++) await wait(100);
       await wait(120);
     }
+    base = {id: gid(g), d: clean(d), office: f.delivery === 'stopdesk' ? document.getElementById('o-commune').value : ''};
     return v;
   }
   async function edit(g){ const d = draftOf(g); if(!d || opening) return; opening = true; try{ const left = d.rows.filter(r => !r.key && !r.skip && r.s !== 'bar').length; await fill(g, d); window.scrollTo(0, 0); if(left) toast(left + ' modèle(s) à ajouter depuis les catégories', true); }finally{ opening = false; } }
@@ -203,7 +212,7 @@
       document.getElementById('btn-new-order').click();
       for(let i = 0; i < 100 && document.getElementById('orderBuilder').style.display !== 'block'; i++) await new Promise(r => setTimeout(r, 100));
       if(window.orderPhotos) window.orderPhotos.reset();
-      active = g; window.scrollTo(0, 0);
+      active = g; base = null; window.scrollTo(0, 0);
       const st = document.getElementById('op-status'); if(st) st.textContent = '⏳ Téléchargement des photos…';
       const ta = document.getElementById('text-import');
       if(g.phones.length){ ta.value = textOf(g); document.getElementById('text-import-btn').click(); }
@@ -228,6 +237,7 @@
       try{
         await db.runTransaction(async t => { const d = (await t.get(ref)).data() || {}; if(!live(d)) throw new Error('TAKEN' + (d.doneBy || '')); t.update(ref, {status: 'saving', savingAt: Date.now(), doneBy: who()}); });
       }catch(e){ const s = String(e.message || ''); taken = s.startsWith('TAKEN'); toast(s.startsWith('TAKEN') ? 'Déjà confirmée' + (s.slice(5) ? ' par ' + s.slice(5) : '') + ' : rien n\'a été enregistré' : 'Connexion impossible : rien n\'a été enregistré, réessayez', true); return; }
+      const seen = window.tgLearn ? {b: base && base.id === gid(g) ? base : null, now: window.orderPhotos ? window.orderPhotos.lines() : []} : null;
       const had = new Set(orders.map(o => o.id)), t0 = new Date(Date.now() - 2000).toISOString();
       let o = null;
       try{ return await orig.apply(this, arguments); }
@@ -236,11 +246,39 @@
         try{
           if(o){ await mark(g, {status: 'done', orderId: o.id, doneBy: who(), doneAt: Date.now()}); if(active === g) active = null; db.collection('tgDrafts').doc(gid(g)).delete().catch(() => {}); }
           else await ref.update({status: 'new'});
+          if(o && seen) learn(seen, o).catch(e => console.warn('mémoire', e));
         }catch(e){ if(o) toast('Commande enregistrée, mais elle reste dans « À confirmer » : ignorez-la avec 🗑️', true); }
       }
     };
     w._tg = true; window.saveNewOrder = w;
     const home = window.showOrdersHome; window.showOrdersHome = function(){ active = null; const r = home.apply(this, arguments); render(); return r; };
+  }
+
+  /* 🧠 commande enregistrée : ce qui a été corrigé est retenu, puis les commandes qui attendent sont relues avec */
+  async function learn(seen, o){
+    const c = o.customer || {}, d = seen.b && seen.b.d; let n = 0;
+    for(const [r, key] of window.tgLearn.photoFixes((d ? d.rows : []).concat(seen.now), o.items || [])) if(await window.tgLearn.learnPhoto(r.t, key).catch(() => false)) n++;
+    if(d && d.info && d.text){   // (commande ouverte sans fiche : order-parse.js apprend du texte lui-même)
+      n += window.tgLearn.learnText(d.text, {wilaya: d.info.wilaya, commune: d.info.commune, office: d.info.office ? seen.b.office : ''}, {name: c.name, wilaya: c.wilaya, commune: c.commune, delivery: c.deliveryType}, d.info.mem);
+      if(c.deliveryType !== 'main') window.parseTools.learnName(d.info.name, c.name);
+    }
+    if(n){ toast('🧠 Correction retenue'); await relearn(); }
+  }
+  async function relearn(){
+    for(const g of drafts()){
+      const d = draftOf(g); if(!d) continue; let ch = false;
+      for(const r of d.rows){
+        if(r.s === 'bar' || r.skip || r.u || (r.s !== 'sure' && r.key)) continue;
+        try{ const f = await window.orderPhotos._fp(r.t), h = window.tgLearn.photo(f.px, f.ar);
+          if(h && h.sure && h.cand.key !== r.key && (r.s !== 'sure' || r.m || h.sim >= .97)){ r.s = 'sure'; r.key = h.cand.key; r.m = h.id; r.cands = [{key: h.cand.key, g: window.orderPhotos.sig(h.cand.img)}]; ch = true; } }catch(e){}
+      }
+      const had = new Set((d.info.mem || []).map(x => x.id)), now = d.text ? window.tgLearn.place(d.text).used : [];
+      if(now.some(x => !had.has(x.id))) try{ d.info = await window.parseOrderFull(d.text); ch = true; }catch(e){}
+      if(ch && draftOf(g) === d) keep(d);
+    }
+  }
+  async function forgetOne(g, id){   // « Oublier » sur une fiche : le souvenir est retiré et la commande relue
+    await window.tgLearn.forget(id); drafts_.delete(gid(g)); db.collection('tgDrafts').doc(gid(g)).delete().catch(() => {}); toast('Oublié : la commande est relue'); render(); prepareNext();
   }
 
   function listen(){
@@ -271,7 +309,8 @@
     if(s.error) h += '<p>❌ ' + esc(s.error) + '</p>';
     if(s.hook) h += '<button type="button" class="btn-primary" id="tg-code">' + (s.linked ? 'Lier un autre groupe' : 'Lier le groupe') + '</button><div id="tg-codebox"></div>';
     h += '<button type="button" class="btn-secondary" id="tg-re">Vérifier à nouveau</button>';
-    show(h); m.querySelector('#tg-re').onclick = settings;
+    if(window.tgLearn) h += '<button type="button" class="btn-secondary" id="tg-mem">🧠 Mémoire des corrections (' + window.tgLearn.count() + ')</button>';
+    show(h); m.querySelector('#tg-re').onclick = settings; { const b = m.querySelector('#tg-mem'); if(b) b.onclick = () => { m.classList.remove('show'); window.tgLearn.panel(); }; }
     const c = m.querySelector('#tg-code'); if(c) c.onclick = async () => {
       const code = [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, '0')).join('');
       try{ await db.collection('meta').doc('tg').set({code, codeAt: Date.now()}, {merge: true}); }catch(e){ toast('Échec : vérifiez la connexion', true); return; }
@@ -286,7 +325,8 @@
     const act = document.querySelector('#view-accueil .dash-actions');
     if(act){ const a = document.createElement('button'); a.className = 'dash-action admin-only'; a.id = 'dash-btn-tg'; a.style.gridColumn = '1 / -1'; a.textContent = '📥 Commandes Telegram'; a.onclick = settings; act.appendChild(a); }
     const st = document.createElement('style');
-    st.textContent = `#tg-box{margin:14px 0;} .tg-h{font-size:17px;font-weight:800;margin-bottom:8px;} .tg-h b{background:#a83d8d;color:#fff;border-radius:20px;padding:1px 9px;font-size:14px;}
+    st.textContent = `#tg-box{margin:14px 0;} .tg-brain{float:right;border:0;border-radius:11px;padding:8px 11px;font:inherit;font-size:13px;font-weight:700;background:rgba(128,128,128,.16);color:inherit;} .tg-mem{display:flex;align-items:center;gap:8px;font-size:13px;margin-top:7px;background:rgba(168,61,141,.1);border-radius:11px;padding:7px 9px;} .tg-mem span{flex:1;min-width:0;overflow-wrap:anywhere;} .tg-mem button{border:0;background:none;color:inherit;font:inherit;font-weight:700;text-decoration:underline;padding:6px;}
+      .tg-h{font-size:17px;font-weight:800;margin-bottom:8px;} .tg-h b{background:#a83d8d;color:#fff;border-radius:20px;padding:1px 9px;font-size:14px;}
       .tg-card{background:var(--card,#fff);border:1.5px solid rgba(168,61,141,.45);border-radius:16px;padding:12px;margin-bottom:10px;} .tg-card.part{border-color:rgba(128,128,128,.4);}
       .tg-card.ready{border:2px solid #1f9d55;} .tg-tel{font-size:20px;font-weight:800;letter-spacing:.5px;margin:2px 0;}
       .tg-its{display:flex;gap:8px;overflow-x:auto;padding:10px 0 4px;} .tg-it{flex:0 0 92px;position:relative;font-size:12px;} .tg-it img{width:92px;height:118px;object-fit:cover;border-radius:10px;display:block;} .tg-it b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;} .tg-it i{position:absolute;top:5px;right:5px;background:#a83d8d;color:#fff;border-radius:12px;padding:1px 8px;font-style:normal;font-weight:800;}

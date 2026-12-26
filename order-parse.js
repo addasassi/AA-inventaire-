@@ -208,6 +208,11 @@
         }
       }
     }
+    // 🧠 corrections de l'équipe : elles passent avant la lecture automatique
+    const M = r.mem = (window.tgLearn && I) ? window.tgLearn.place(raw) : {used: [], doubt: []};
+    { const e = r.deliveryType === 'stopdesk' ? (M.o || M.c) : (M.c || M.o), code = (e || M.w || {}).code;
+      if(code && (!W || W.code !== code)){ W = I.wil.find(w => w.code === code) || W; if(C && C.code !== W.code) C = null; if(!C){ const h = findIn(placeText, I.com.filter(c => c.code === W.code)); if(h.length) C = h[0].item; } }
+      if(M.c) C = I.com.find(c => c.code === M.c.code && c.fr === M.c.fr) || C; }
     if(W){ r.wilaya = W.name; r.sure.wilaya = true; }
     if(C && r.deliveryType !== 'stopdesk'){ r.commune = C.fr; r.sure.commune = true; }
 
@@ -223,6 +228,8 @@
       }
       if(off){ r.officeOption = off.commune + ' (' + off.type + ')'; r.sure.office = true; }
     }
+
+    if(M.o && r.deliveryType === 'stopdesk'){ r.officeOption = M.o.fr; r.sure.office = true; }
 
     // nom : prénom et nom écrits sur 2 lignes (« الاسم: محمد » + « اللقب: بن علي », « Nom: … » + « Prénom: … »)
     const FIRST_RE = /^\s*(?:ال)?[اإأ]سم(?:ي)?\s*[:：\-–]\s*|^\s*pr[ée]nom\s*[:：\-–]\s*/i;
@@ -445,7 +452,8 @@
       else if(r.deliveryType !== 'stopdesk' && v.commune && r.commune && v.commune !== r.commune && (!v.wilaya || v.wilaya === r.wilaya)){ conflicts++; hint('o-commune', 'la commune', v.commune, setCommune); }
       { const alt = (v.name && !sameName(v.name, r.name || '')) ? v.name : (local.name && !sameName(local.name, r.name || '') ? local.name : '');
         if(alt && r.name){ conflicts++; hint('o-name', 'un autre nom', alt, n => { document.getElementById('o-name').value = n; }); } }
-      lastParse = {text, name: r.name, wilaya: r.wilaya, commune: r.commune, delivery: r.deliveryType};
+      lastParse = {text, name: r.name, wilaya: r.wilaya, commune: r.commune, office: r.officeOption || '', delivery: r.deliveryType, mem: r.mem ? r.mem.used : []};
+      if(r.mem && r.mem.doubt.length) toast('🧠 Vérifiez : ' + r.mem.doubt.join(', '));
       const miss = [];
       if(!r.phone) miss.push(r.phoneBad ? 'téléphone (faux/incomplet)' : 'téléphone'); if(!r.wilaya) miss.push('wilaya');
       if(r.wilaya && r.deliveryType !== 'stopdesk' && !r.commune) miss.push('commune');
@@ -471,12 +479,13 @@
     const a = window.zrCall ? await aiParse(text, r) : null;
     r = mergeAi(r, a);
     if(r.address && r.name){ const nw = new Set(N(r.name).split(' ').filter(w => w.length >= 3)); const ad = r.address.split(/\s+/).filter(w => !nw.has(N(w))).join(' ').trim(); r.address = ad.length >= 3 ? ad : ''; }
-    const v = aiView(a), doubt = [];
-    if(v.wilaya && local.wilaya && v.wilaya !== local.wilaya) doubt.push('wilaya (ou ' + v.wilaya + ' ?)');
+    const v = aiView(a), M = r.mem || {used: [], doubt: []}, doubt = M.doubt.slice();
+    if(M.used.length && !doubt.length){ /* lieu appris d'une correction : l'IA ne le remet pas en question */ }
+    else if(v.wilaya && local.wilaya && v.wilaya !== local.wilaya) doubt.push('wilaya (ou ' + v.wilaya + ' ?)');
     else if(r.deliveryType !== 'stopdesk' && v.commune && r.commune && v.commune !== r.commune && (!v.wilaya || v.wilaya === r.wilaya)) doubt.push('commune (ou ' + v.commune + ' ?)');
     if(v.name && r.name && !sameName(v.name, r.name)) doubt.push('nom (ou ' + v.name + ' ?)');
     return {name: r.name || '', phone: r.phone || '', phone2: r.phone2 || '', phoneBad: r.phoneBad || '', wilaya: r.wilaya || '', commune: r.commune || '', office: r.officeOption || '',
-      delivery: r.deliveryType, address: r.address || '', total: r.total || null, doubt};
+      delivery: r.deliveryType, address: r.address || '', total: r.total || null, doubt, mem: M.used};
   };
 
   /* ---------- 📸 capture d'écran de la conversation → texte ---------- */
@@ -517,46 +526,34 @@
   /* ---------- 🧠 apprendre des corrections au moment d'enregistrer la commande ---------- */
   function learnFrom(before){
     const p = before.parse; if(!p) return;
-    const I = idx();
-    // commune corrigée → le mot de la cliente devient un alias de la bonne commune
-    if(I && before.delivery === 'domicile' && before.commune && before.commune !== p.commune){
-      const W = I.wil.find(w => w.name === before.wilaya);
-      const C = I.com.find(c => c.fr === before.commune && (!W || c.code === W.code));
-      if(C){
-        const base = N(p.text.replace(/(\+?213|0)\s*[5-7](?:[\s.\-]*\d){8}/g, ' '));
-        const words = base.split(' ').filter(w => w && !/\d/.test(w));
-        const nameW = new Set(N(before.name).split(' '));
-        const wilK = new Set(I.wil.flatMap(w => w.keys));
-        let best = null;
-        for(let i = 0; i < words.length; i++) for(let k = 1; k <= 3 && i + k <= words.length; k++){
-          const g = words.slice(i, i + k).join(' ');
-          if(g.length < 3 || words.slice(i, i + k).some(w => nameW.has(w)) || wilK.has(g)) continue;
-          C.keys.concat([N(C.fr)]).forEach(key => {
-            const d = lev(stripAl(g), stripAl(key)) / Math.max(stripAl(key).length, 1);
-            if(!best || d < best.d) best = {g, d};
-          });
-        }
-        if(best && best.d <= 0.5 && !C.keys.includes(best.g)){
-          C.keys.push(best.g);
-          learnPush('aliases', {k: best.g, code: C.code, fr: C.fr});
-        }
-      }
-    }
-    // nom corrigé : les mots enlevés ne sont pas des noms (« ماما », « الزبونة »…)
-    if(p.name && before.name && p.name !== before.name){
-      const keep = new Set(N(before.name).split(' '));
-      N(p.name).split(' ').filter(w => w.length >= 2 && !keep.has(w)).forEach(w => {
-        if(!(LEARN.nameStop || []).includes(w)){ (LEARN.nameStop = LEARN.nameStop || []).push(w); learnPush('nameStop', w); }
-      });
-    }
+    // bureau : son nom change quand la liste ZR se charge → on n'apprend que s'il manquait
+    if(window.tgLearn) window.tgLearn.learnText(p.text, Object.assign({}, p, {office: p.office ? before.commune : ''}), {name: before.name, wilaya: before.wilaya, commune: before.commune, delivery: before.delivery}, p.mem);
+    learnName(p.name, before.name);
   }
+  /* nom corrigé : on retient les mots ENLEVÉS (« ماما », « الزبونة »…), jamais un nom seulement mieux écrit,
+     ni un mot porté par d'autres clientes */
+  function learnName(read, fin){
+    if(!read || !fin || read === fin) return;
+    const a = N(read).split(' ').filter(Boolean), b = N(fin).split(' ').filter(Boolean);
+    if(!b.length || b.length >= a.length || !b.every(w => a.includes(w))) return;
+    const used = w => ((typeof orders !== 'undefined' && orders) || []).filter(o => o.customer && N(o.customer.name).split(' ').includes(w)).length;
+    a.filter(w => w.length >= 2 && !b.includes(w)).forEach(w => {
+      if((LEARN.nameStop || []).includes(w) || used(w) >= 2) return;
+      (LEARN.nameStop = LEARN.nameStop || []).push(w); learnPush('nameStop', w);
+    });
+  }
+  function dropName(w){
+    LEARN.nameStop = (LEARN.nameStop || []).filter(x => x !== w);
+    try{ db.collection('meta').doc('parseLearn').set({nameStop: firebase.firestore.FieldValue.arrayRemove(w)}, {merge: true}); }catch(e){}
+  }
+  window.parseTools = {N, stripAl, unglue, lev, findIn, idx, ADDR_RE, learnName, dropName, nameStop: () => (LEARN.nameStop || []).slice()};
   function hookSave(){
     if(typeof window.saveNewOrder !== 'function' || window.saveNewOrder._learn) return;
     const orig = window.saveNewOrder;
     const wrapped = async function(){
       const val = id => { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; };
       const before = {parse: lastParse, name: val('o-name'), wilaya: val('o-wilaya'), commune: val('o-commune'),
-        delivery: lastParse ? lastParse.delivery : 'domicile', n: (typeof orders !== 'undefined' && orders) ? orders.length : 0};
+        delivery: typeof deliveryType !== 'undefined' ? deliveryType : (lastParse ? lastParse.delivery : 'domicile'), n: (typeof orders !== 'undefined' && orders) ? orders.length : 0};
       const res = await orig.apply(this, arguments);
       try{
         const saved = (typeof orders !== 'undefined' && orders && orders.length > before.n);
