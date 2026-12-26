@@ -1,0 +1,12 @@
+{
+ "day": "2026-12-26",
+ "at": "2026-12-26T08:46:09.456Z",
+ "counts": {
+  "products": 97,
+  "orders": 1131,
+  "customers": 1125,
+  "meta": 23,
+  "users": 2
+ },
+ "newPhotos": 5
+}
