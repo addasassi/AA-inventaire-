@@ -5129,7 +5129,7 @@ function renderOrdersHistory(){
     return;
   }
   const isAdmin = currentUser && currentUser.role === 'admin';
-  let sorted = filtered.slice().sort((a,b)=> b.createdAt.localeCompare(a.createdAt));
+  let sorted = filtered.slice().sort((window.orderNewFirst && !window.ocPickMode) ? window.orderNewFirst : (a,b)=> b.createdAt.localeCompare(a.createdAt));
   const vfBar = window.verifyBar ? window.verifyBar() : '';
   if(window.verifyOnly) sorted = sorted.filter(o=> o.verify);
   if(window.verifyOnly && !sorted.length){ wrap.innerHTML = vfBar + '<div class="empty"><h3>Rien à vérifier ici</h3><p>Aucune commande « à vérifier » avec ces filtres.</p></div>'; return; }
@@ -5150,7 +5150,8 @@ function renderOrdersHistory(){
   wrap.innerHTML = sorted.map(o=>{
     const itemsTxt = o.items.map(it=> it.qty+'x '+escapeHtml(it.name)).join(', ');
     const d = new Date(o.createdAt);
-    const dateTxt = d.toLocaleDateString('fr-FR') + ' ' + d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+    const hm = x=> x.toLocaleDateString('fr-FR') + ' ' + x.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+    const dateTxt = o.tgAt ? '📥 Telegram ' + hm(new Date(o.tgAt)) + ' • confirmée ' + (localDay(o.tgAt) === localDay(o.createdAt) ? d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}) : hm(d)) : hm(d);
     const dtLabel = o.customer.deliveryType === 'stopdesk' ? 'Stop Desk' : (o.customer.deliveryType === 'main' ? ((o.deferred && o.deferredDate && !o.handDone) ? '🤝 Remise en main propre (prévue)' : '🤝 En main propre · ✅ Livrée') : 'Livraison à domicile');
     const deferredBadge = stillDeferred(o) ? (()=>{
       const late = daysLate(o.deferredDate);
@@ -5950,6 +5951,7 @@ async function saveNewOrder(){
     items, total, costTotal, profit: total - costTotal,
     createdAt: new Date().toISOString(),
     createdBy: currentUser ? currentUser.name : '',
+    ...(window.tgOrderStamp ? window.tgOrderStamp() : {}),
     deferred: isDeferred,
     deferredDate: isDeferred ? deferredDate : ''
   };

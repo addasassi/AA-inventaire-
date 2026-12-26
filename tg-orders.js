@@ -189,6 +189,8 @@
   function goOrders(){ const t = document.querySelector('[data-tab="commandes"]'); if(t) t.click(); setTimeout(() => { const b = document.getElementById('tg-box'); if(b) b.scrollIntoView({behavior: 'smooth'}); }, 250); }
   const mark = (g, data) => { const b = db.batch(); g.msgs.forEach(m => b.update(db.collection('tgMsgs').doc(m.id), data)); return b.commit(); };
   const who = () => (currentUser && currentUser.name) || '';
+  // 🕐 heure d'arrivée dans Telegram (1er message), gardée dans la commande : la liste est rangée dessus, pas sur l'heure de confirmation
+  window.tgOrderStamp = () => active && active.msgs[0] && active.msgs[0].at ? {tgAt: active.msgs[0].at, tgMid: Number(active.msgs[0].mid) || 0} : {};
 
   async function join(g){ try{ await db.collection('tgMsgs').doc(g.msgs[0].id).update({join: true}); }catch(e){ toast('Échec : vérifiez la connexion', true); } }
   async function del(g){

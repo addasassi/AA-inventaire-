@@ -409,6 +409,11 @@
   }
   window.ocNewCount = newCountInSummary;
   window.ocLastCutAt = () => cuts[0] ? cuts[0].at : '';
+  /* ordre de la liste et des bordereaux : d'abord le lot ✂️ (selon l'enregistrement : une commande confirmée après
+     la ligne reste toujours au-dessus), puis l'heure d'arrivée (Telegram si connue, sinon l'enregistrement) */
+  const lotOf = o => cuts.reduce((n, c) => n + ((o.createdAt || '') > c.at ? 1 : 0), 0);
+  const cameAt = o => Date.parse(o.tgAt || o.createdAt || 0) || 0;
+  window.orderNewFirst = (a, b) => lotOf(b) - lotOf(a) || cameAt(b) - cameAt(a) || (b.tgMid || 0) - (a.tgMid || 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
 
   /* ---------- Ligne de séparation (lots) ----------
      « ✂️ Ligne » trace un trait : tout ce qui est déjà enregistré passe sous la ligne
@@ -493,7 +498,7 @@
     if(window.ocPickMode){   // 📍 mode « choisir l'endroit » : un bouton entre chaque paire de commandes
       const top = document.createElement('div');
       top.className = 'oc-pick-top';
-      top.innerHTML = '📍 Touchez <b>✂️ Ligne ici</b> entre la dernière commande déjà traitée et la première nouvelle. <button type="button" onclick="ocPickCancel()">Annuler</button>';
+      top.innerHTML = '📍 Touchez <b>✂️ Ligne ici</b> entre la dernière commande déjà traitée et la première nouvelle (ici : ordre de confirmation). <button type="button" onclick="ocPickCancel()">Annuler</button>';
       wrap.insertBefore(top, cards[0]);
       for(let i = 0; i < sorted.length - 1; i++){
         const b = document.createElement('button');
@@ -506,7 +511,7 @@
     }
     if(!cuts.length) return;
     const fmt = iso => new Date(iso).toLocaleString('fr-FR', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
-    const oldest = sorted[sorted.length - 1].createdAt;
+    const oldest = sorted.reduce((m, o) => o.createdAt < m ? o.createdAt : m, sorted[0].createdAt);
     cuts.forEach((c, k) => {
       if(c.at < oldest) return;                                // ligne plus ancienne que la liste affichée
       const i = sorted.findIndex(o => (o.createdAt || '') < c.at);
@@ -564,8 +569,8 @@
       const itemsOf = o => (o.items || []).map(i => (Number(i.qty) > 1 ? i.qty + '× ' : '') + i.name).join(', ');
       const done = v => { m.classList.remove('show'); res(v); };
       const sorts = {
-        old: (a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
-        new: (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
+        old: (a, b) => window.orderNewFirst(b, a),
+        new: window.orderNewFirst,
         wil: (a, b) => String((a.customer || {}).wilaya || '').localeCompare(String((b.customer || {}).wilaya || ''), 'fr') || sorts.old(a, b),
         art: (a, b) => itemsOf(a).localeCompare(itemsOf(b), 'ar') || sorts.old(a, b)
       };
@@ -590,8 +595,8 @@
   }
 
   async function printLabels(format, btn, list){
-    // dans l'ordre où les commandes ont été saisies (la plus ancienne d'abord)
-    list = list.slice().sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))).slice(0, 250);
+    // dans l'ordre d'arrivée des commandes (la plus ancienne d'abord)
+    list = list.slice().sort((a, b) => window.orderNewFirst(b, a)).slice(0, 250);
     if(!list.length) return;
     if(list.length > 1){ list = await orderSheet(list, format); if(!list) return; }   // ↕️ choisir l'ordre des bordereaux
     const old = btn.innerHTML; btn.disabled = true; btn.textContent = '⏳ Préparation du PDF…';
