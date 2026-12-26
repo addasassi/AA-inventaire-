@@ -671,7 +671,7 @@ async function fcmSaveDiag(){
 /* 🛒 commandes du site : catégorie Android à part (« site_son » = avec son spécial, APK ≥ 1.0.10 ; « site » = ancien APK),
    couleur verte et bannière → on les reconnaît sans ouvrir. Un téléphone sans cette catégorie reçoit sur « atelier ». */
 const SITE_CHANS = ['site', 'site_son'], SITE_BANNER = 'https://addasassi.github.io/AA-inventaire-/notif-site.png';
-const siteItem = (id, num, body) => ({id, kind: 'site', ttl: 24 * 3600, image: SITE_BANNER, title: '🛒 SITE · Nouvelle commande' + (num ? ' ' + num : ''), body});
+const siteItem = (id, num, body) => ({id, kind: 'site', ttl: 24 * 3600, image: SITE_BANNER, title: '🟢🛒🟢 طلبية جديدة من الموقع' + (num ? ' ' + num : ''), body});
 async function fcmSend(subs, items){
   if(!subs.length || !items.length) return;
   fcmItems = items.map(x => String(x.title || '') + ' : ' + String(x.body || '').slice(0, 40)).join(' | ').slice(0, 300);
@@ -1653,7 +1653,8 @@ export default {
         const id = 'f' + b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(b.fcm))).slice(0, 31);
         const chan = SITE_CHANS.includes(b.chan) ? b.chan : '';
         await fsSetDoc('pushSubs/' + id, {fcm: b.fcm, user: String(b.user || ''), chan, at: new Date().toISOString()});
-        if(chan && b.siteTest) ctx.waitUntil(fcmSend([{id, fcm: b.fcm, chan}], [siteItem('ex-' + Date.now(), '', 'Exemple : voilà à quoi ressemblera une commande du site.')]));
+        // 10 s de retard : le temps de fermer l'app (Android ne charge la bannière que si l'app est fermée)
+        if(chan && b.siteTest) ctx.waitUntil(new Promise(z => setTimeout(z, 10000)).then(() => fcmSend([{id, fcm: b.fcm, chan}], [siteItem('ex-' + Date.now(), '', 'Exemple : voilà à quoi ressemblera une commande du site.')])));
         if(b.test) ctx.waitUntil(pushNotify([{title: '✅ Notifications activées', body: 'Vous recevrez les ruptures, nouvelles commandes et « Ne répond pas » même app fermée.', kind: 'test'}], [{id, fcm: b.fcm}]));
         return json({ok: true, fcm: !!FCM_SA});
       }
