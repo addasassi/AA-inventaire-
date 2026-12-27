@@ -1567,6 +1567,38 @@ async function wooSync(id, tok){
   if(res.changed) await pushTick();   // 🔔 téléphones prévenus tout de suite
   return res;
 }
+/* ↩️ L'app annule (ou remet) une commande du site → le site est prévenu et fait pareil (extension « A&A Annulation »).
+   Le site vient lire l'état ici (/woo/state). Stock : déjà remis par l'app ; l'annulation qui revient du site ne trouve
+   plus la commande et ne touche donc à rien (wooApply). */
+async function wooFind(col, id){
+  const r = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({structuredQuery: {
+    from: [{collectionId: col}], where: {fieldFilter: {field: {fieldPath: 'site.id'}, op: 'EQUAL', value: {integerValue: String(id)}}}, select: {fields: [{fieldPath: 'site'}]}, limit: 1}})});
+  if(!r.ok) throw new Error('Firestore query ' + r.status);
+  const d = (await r.json()).find(x => x.document); return d ? d.document.name.split('/').pop() : '';
+}
+async function wooState(id){
+  const live = await wooFind('orders', id); if(live) return {state: 'active', oid: live};
+  const off = await wooFind('siteCancelled', id); return off ? {state: 'cancelled', oid: off} : {state: '', oid: ''};
+}
+async function wooPush(id){
+  const s = await wooState(id); if(!s.state) return {ok: false, error: 'commande inconnue'};
+  if(s.state === 'active'){   // remise : le registre doit la connaître AVANT que le site la réactive, sinon elle serait créée une 2e fois
+    const rec = await fsGetDoc('wooOrders/' + id);
+    if(rec && rec.state === 'out') await fsSetDoc('wooOrders/' + id, {...rec, state: 'in', orderId: s.oid, at: new Date().toISOString()});
+  }
+  const r = await rawFetch(WOO_API.replace('/aa/v1', '/aa-annulation/v1') + '/check', {method: 'POST', headers: {'Content-Type': 'application/json', 'User-Agent': 'AtelierStock/1.0'}, body: JSON.stringify({id}), signal: AbortSignal.timeout(25000)});
+  const j = await r.json().catch(() => ({})), ok = r.ok && j.ok === true;
+  if(ok && s.state === 'cancelled') await fetch(`${FS}/siteCancelled/${encodeURIComponent(s.oid)}?updateMask.fieldPaths=siteSync&currentDocument.exists=true&key=${FS_KEY}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fields: {siteSync: {stringValue: 'ok'}}})});
+  return {ok, status: j.status || '', error: ok ? '' : r.status === 404 ? 'extension absente' : (j.error || 'site ' + r.status)};
+}
+async function wooPushLate(){   // site injoignable au moment de l'annulation : réessayé toutes les 10 min, 3 jours
+  const r = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({structuredQuery: {
+    from: [{collectionId: 'siteCancelled'}], where: {fieldFilter: {field: {fieldPath: 'siteSync'}, op: 'EQUAL', value: {stringValue: 'wait'}}}, select: {fields: [{fieldPath: 'site'}, {fieldPath: 'cancelledAt'}]}, limit: 20}})});
+  if(!r.ok) throw new Error('Firestore query ' + r.status);
+  const l = (await r.json()).filter(x => x.document).map(x => fromFs({mapValue: {fields: x.document.fields || {}}})).filter(o => o.site && o.site.id && Date.now() - Date.parse(o.cancelledAt || 0) < 3 * 86400000).slice(0, 3);
+  let n = 0; for(const o of l) if((await wooPush(Number(o.site.id)).catch(() => ({}))).ok) n++;
+  return l.length + '/' + n;
+}
 /* 🔒 pages réservées à l'équipe : jeton de connexion Firebase (Authorization: Bearer …). Ce sont les règles Firestore
    qui décident : meta/pushLog n'est lisible que par un admin / employé / service connecté. */
 async function staff(req){
@@ -1613,6 +1645,12 @@ export default {
     if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
     if(path === '/woo/order' && req.method === 'POST') return wooOrder(req, ctx);
+    if((path === '/woo/state' || path === '/woo/push') && req.method === 'POST'){
+      const id = Number((await req.json().catch(() => ({}))).id);
+      if(!Number.isSafeInteger(id) || id <= 0) return json({ok: false}, 400);
+      try{ return json(path === '/woo/state' ? {ok: true, state: (await wooState(id)).state} : await wooPush(id)); }
+      catch(e){ return json({ok: false, error: 'réessayez'}, 502); }
+    }
     if(path === '/tg/status') return json(await tgStatus(env));
     if(path === '/tg/webhook'){ try{ return await tgWebhook(req, env, ctx); }catch(e){ return json({ok: false}, 500); } }
     if(path === '/tg/file' && req.method === 'POST'){ try{ return await tgFile(req, env); }catch(e){ return json({ok: false, error: 'photo indisponible'}, 502); } }
@@ -1955,6 +1993,7 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
       if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; cronStat = {}; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length, ...cronStat}; });
       await step('push', async () => { const n = pushNrp.length; await pushTick(); return {nrp: n, fcm: fcmLast}; });
+      if(zrTurn) await step('annulations', () => wooPushLate());
       if(zrTurn) await step('site', async () => (await wooCall('/stock')).status);   // réveille aussi les tâches du site (pas besoin de visiteurs)
       // 23:59 en Algérie = 22:59 UTC
       if(summary) await step('summary', () => dailySummary(false));

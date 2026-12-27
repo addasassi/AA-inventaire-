@@ -151,7 +151,7 @@
     const ok = await guard(() => db.runTransaction(async tx => {
       const o = await fresh(tx, id), map = await readProducts(tx, o.items || []), c = cf(o), now = new Date().toISOString();
       (o.items || []).forEach(it => { const p = map[it.productId]; if(!p) return; const x = piece(p, it); x.qty = (Number(x.qty) || 0) + (Number(it.qty) || 0); });
-      const rec = Object.assign({}, o, {cancelledAt: now, cancelledBy: me(), cancelReason: reason, cf: Object.assign({}, c, {st: 'no', firstAt: c.firstAt || now, next: '', log: (c.log || []).concat(entry('no', reason + (note ? ' — ' + note : ''))).slice(-60)})});
+      const rec = Object.assign({}, o, {cancelledAt: now, cancelledBy: me(), cancelReason: reason, siteSync: 'wait', cf: Object.assign({}, c, {st: 'no', firstAt: c.firstAt || now, next: '', log: (c.log || []).concat(entry('no', reason + (note ? ' — ' + note : ''))).slice(-60)})});
       delete rec.cf.lock;
       writeProducts(tx, map);
       tx.set(db.collection('siteCancelled').doc(id), rec);
@@ -159,9 +159,20 @@
     }));
     if(!ok) return;
     toast('❌ Annulée — stock remis');
+    tellSite(all().find(o => o.id === id) || cancelled.find(o => o.id === id));
     nextOne(id);
   }
+  /* le site fait pareil : annulée ici → annulée là-bas ; remise ici → remise là-bas (si ça échoue, le relais réessaie) */
+  function tellSite(o){ const n = o && o.site && Number(o.site.id); if(n && window.zrCall) window.zrCall('/woo/push', {id: n}).catch(() => {}); }
+  // commande du site supprimée depuis « Commandes » (stock déjà remis) = annulée : gardée dans « Annulées », et annulée sur le site
+  window.siteDeleted = async o => {
+    if(!isSite(o) || (o.zr && (o.zr.stage === 'delivered' || o.zr.stage === 'returned'))) return;
+    const now = new Date().toISOString(), c = cf(o), rec = Object.assign({}, o, {cancelledAt: now, cancelledBy: me(), cancelReason: '🗑️ Supprimée', siteSync: 'wait', cf: Object.assign({}, c, {st: 'no', next: '', log: (c.log || []).concat(entry('no', 'Supprimée')).slice(-60)})});
+    delete rec.zr; delete rec.cf.lock;
+    try{ await db.collection('siteCancelled').doc(o.id).set(rec); tellSite(o); }catch(e){ console.warn('site', e); }
+  };
   async function bringBack(id){
+    const was = cancelled.find(o => o.id === id);
     const ok = await guard(() => db.runTransaction(async tx => {
       const cr = db.collection('siteCancelled').doc(id), d = await tx.get(cr);
       if(!d.exists) throw stop('Déjà remise à confirmer');
@@ -170,11 +181,11 @@
       (o.items || []).forEach(it => { const p = map[it.productId]; if(!p) return; const x = piece(p, it), n = Number(it.qty) || 0;
         if((Number(x.qty) || 0) < n) throw stop('Plus assez de stock : ' + it.name);
         x.qty = Number(x.qty) - n; });
-      ['cancelledAt', 'cancelledBy', 'cancelReason'].forEach(k => delete o[k]);
+      ['cancelledAt', 'cancelledBy', 'cancelReason', 'siteSync'].forEach(k => delete o[k]);
       o.toConfirm = true; o.cf = Object.assign({}, cf(o), {st: 'new', next: '', log: (cf(o).log || []).concat(entry('back')).slice(-60)});
       writeProducts(tx, map); tx.set(ref(id), o); tx.delete(cr);
     }));
-    if(ok) toast('↩️ Remise dans « À appeler »');
+    if(ok){ toast('↩️ Remise dans « À appeler »'); tellSite(was); }
   }
   async function setColor(id, i, k){
     const ok = await guard(() => db.runTransaction(async tx => {
@@ -313,7 +324,7 @@
       <div class="sc-who"><div class="sc-av">${esc(ini(o))}</div><div class="sc-id"><div class="sc-top"><b dir="auto">${esc(c.name || 'Cliente')}</b><span>${da(o.total)}</span></div>
         <div class="sc-sub"><span dir="ltr">${esc(c.phone || '')}</span></div><div class="sc-sub">${ic(c.deliveryType === 'stopdesk' ? 'desk' : 'home')}<span>${esc([c.wilaya, c.commune].filter(Boolean).join(', ') || 'Adresse à demander')}</span></div></div></div>
       ${h && h.ret ? `<div class="sc-warn">${ic('warn')}<span>${h.ret} colis déjà retourné${h.ret > 1 ? 's' : ''} avec ce numéro</span></div>` : ''}${h && !done(o) && h.open.length ? `<div class="sc-warn">${ic('warn')}<span>Une autre commande est en cours avec ce numéro</span></div>` : ''}
-      <div class="sc-row"><div class="sc-th">${its.slice(0, 4).map(i => `<img src="${esc(i.img || placeholderImg())}" loading="lazy" alt="">`).join('')}<small>${n} pièce${n > 1 ? 's' : ''}</small></div>
+      <div class="sc-row"><div class="sc-th">${its.slice(0, 4).map(i => `<img src="${esc(i.img || placeholderImg())}" loading="lazy" alt="">`).join('')}<small>${n} pièce${n > 1 ? 's' : ''}${no && o.siteSync ? (o.siteSync === 'ok' ? ' · annulée sur le site' : ' · site : en attente') : ''}</small></div>
       ${no ? `<button class="sc-mini" data-back="${esc(o.id)}">${ic('undo')}Remettre</button>` : done(o) ? '' : `<button class="sc-call" data-call="${esc(o.id)}">${ic('phone')}Appeler</button>`}</div>
     </div>`;
   }

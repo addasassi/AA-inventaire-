@@ -5554,6 +5554,7 @@ async function deleteOrder(id){
   }
   orders = orders.filter(o=>o.id!==id);
   await deleteOrderDoc(id);
+  if(order && window.siteDeleted) window.siteDeleted(order);
   toast('Commande supprimée — stock remis à jour');
   renderOrdersHistory();
 }
