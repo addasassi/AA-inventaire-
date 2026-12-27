@@ -452,6 +452,16 @@ async function sendOrder(env, id, force){
   }
 }
 
+/* 📅 jour d'expédition d'un colis = 1er passage à « Prêt à expédier » dans l'historique ZR
+   (s'il manque : 1er état après la préparation). '' = pas encore prêt. */
+const isReadyState = s => !!s && [s.name, s.description].some(v => strip(v || '').toLowerCase().trim().replace(/[\s-]+/g, '_') === 'pret_a_expedier');
+function readyOf(h){
+  const l = (Array.isArray(h) ? h : (h && (h.items || h.data)) || []).filter(e => e && e.createdAt && e.newState).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const e = l.find(x => isReadyState(x.newState)) || l.find(x => { const s = stageOf(x.newState); return s && s !== 'created' && s !== 'cancelled'; });
+  if(!e) return '';
+  const t = String(e.createdAt).replace(/(\.\d{3})\d+/, '$1'), d = new Date(t + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
+  return isNaN(d) ? '' : d.toISOString();
+}
 async function trackOrder(env, o){
   const z = o.zr || {};
   if(!z.parcelId) return z;
@@ -473,15 +483,19 @@ async function trackOrder(env, o){
   const sit = situationOf(p);
   const nowIso = new Date().toISOString();
   // dernier « reporté » (date prévue) : lu dans l'historique quand la situation change
-  let rep = {};
+  let rep = {}, hist = null;
   if(!final && (!z.reportScan || (sit || '') !== (z.situation || ''))){
     try{
-      const h = await zr(env, '/parcels/' + z.parcelId + '/state-history');
+      const h = hist = await zr(env, '/parcels/' + z.parcelId + '/state-history');
       (Array.isArray(h) ? h : []).forEach(e => (e.situations || []).forEach(x => {
         const d = x.metadata && x.metadata.scheduledDate;
         if(d && /report/i.test(x.situationSlug || x.situationName || '') && String(x.createdAt) > String(rep.at || '')) rep = {at: x.createdAt, date: toIsoDay(String(d))};
       }));
     }catch(e){}
+  }
+  let readyAt = z.readyFor === z.parcelId ? (z.readyAt || '') : '';
+  if(!readyAt && stage !== 'cancelled' && (stage !== 'created' || isReadyState(p.state))){
+    try{ readyAt = readyOf(hist || await zr(env, '/parcels/' + z.parcelId + '/state-history')); }catch(e){}
   }
   // statistiques : date de fin (livré / retour), argent encaissé par ZR, nombre max de « Ne répond pas »
   const stateKey = strip((p.state && (p.state.name || p.state.description)) || '').toLowerCase();
@@ -495,7 +509,7 @@ async function trackOrder(env, o){
     state: (p.state && (p.state.description || p.state.name)) || z.state, stage,
     situation: isNoSituation(sit) ? '' : sit,
     deliveryPrice: Number(p.deliveryPrice) || z.deliveryPrice || 0, returnPrice: Number(p.returnPrice) || z.returnPrice || 0,
-    finalAt, paid, nrp,
+    finalAt, paid, nrp, readyAt, readyFor: readyAt ? z.parcelId : '',
     reportDate: final ? '' : (/report/i.test(sit || '') ? (reportDateOf(p) || z.reportDate || '') : (rep.date || z.reportDate || '')),
     reportedAt: final ? '' : (rep.at || z.reportedAt || ''), reportScan: 1,
     situationNote: noteOf(p) || '',
@@ -1758,6 +1772,29 @@ Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige
           }catch(e){ err = String(e && e.message || e).slice(0, 200); }
         }
         return json({ok: false, error: err || 'texte introuvable sur la capture'}, 502);
+      }
+      if(path === '/ready'){   // 📅 date « Prêt à expédier » des colis d'avant (statistiques par jour), 12 par appel
+        const ids = Array.isArray(body.ids) ? body.ids.map(String).slice(0, 12) : [], out = {};
+        const base = FS.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
+        const r = ids.length ? await fetch(`${FS}:batchGet?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({documents: ids.map(x => base + '/orders/' + encodeURIComponent(x)), mask: {fieldPaths: ['zr']}})}) : null;
+        if(r && !r.ok) throw new Error('Firestore batchGet ' + r.status);
+        const docs = r ? (await r.json()).filter(x => x.found) : [];
+        await Promise.all([0, 1, 2, 3].map(async k => { for(let i = k; i < docs.length; i += 4){
+          const oid = docs[i].found.name.split('/').pop(), z = fromFs({mapValue: {fields: docs[i].found.fields || {}}}).zr || {};
+          if(!z.parcelId) continue;
+          if(z.readyAt && z.readyFor === z.parcelId){ out[oid] = {readyAt: z.readyAt, readyFor: z.parcelId}; continue; }
+          let at = '', est = false;
+          try{ at = readyOf(await zr(env, '/parcels/' + z.parcelId + '/state-history')); }
+          catch(e){ if(!(e && (e.status === 404 || e.status === 410))) continue; }          // ZR occupé : on réessaiera
+          if(!at){ if(z.stage === 'created' || z.stage === 'cancelled' || !z.stage) continue; at = z.sentAt || ''; est = true; }   // ZR n'a plus l'historique
+          if(!at) continue;
+          // seuls ces champs sont écrits : le suivi en cours n'est jamais écrasé
+          const w = await fetch(`${FS}/orders/${encodeURIComponent(oid)}?updateMask.fieldPaths=zr.readyAt&updateMask.fieldPaths=zr.readyFor&updateMask.fieldPaths=zr.readyEst&currentDocument.exists=true&key=${FS_KEY}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({fields: {zr: toFs({readyAt: at, readyFor: z.parcelId, readyEst: est})}})});
+          if(w.ok) out[oid] = {readyAt: at, readyFor: z.parcelId, readyEst: est};
+        } }));
+        return json({ok: true, ready: out});
       }
       if(path === '/hubs'){   // bureaux Stop Desk de ZR pour une wilaya (liste officielle, pour le formulaire)
         const code = Number(body.wilayaCode);

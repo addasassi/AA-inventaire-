@@ -86,7 +86,7 @@
   window.zrNcToggle = v => { ncOpen = v; };
   /* Listes Sponsor / Dépenses : 10 lignes max, puis « Afficher plus » */
   const LIST_MAX = 10;
-  const listMore = {sp: false, ex: false};
+  const listMore = {sp: false, ex: false, dj: false};
   window.zrListMore = k => { listMore[k] = !listMore[k]; render(); };
   function moreList(k, arr, rowFn){
     if(!arr.length) return '';
@@ -488,6 +488,8 @@
 
       ${profitSection(S)}
 
+      ${daySection()}
+
       ${section('📊 Chiffres clés', `<div class="st-grid">
         ${tile("Chiffre d'affaires", money(S.ca), delta(S.ca, S.caP) || 'toutes les commandes, même pas encore livrées')}
         ${tile('Commandes', num(n), delta(n, nP))}
@@ -577,7 +579,7 @@
     const line = (ic, l, v, sub, sign) => `<div class="pf-l"><span>${ic} ${l}${sub ? `<small>${sub}</small>` : ''}</span><b class="${sign < 0 ? 'neg' : 'pos'}">${sign < 0 ? '− ' : '+ '}${money(v)}</b></div>`;
     const rate = SP.lastRate || 1.17;
     const fmtDay = d => new Date(d + 'T00:00:00').toLocaleDateString('fr-FR', {weekday: 'short', day: 'numeric', month: 'short'});
-    const todayEntry = SP.days && SP.days[today];
+    const spDay = nightDay(), todayEntry = SP.days && SP.days[spDay];   // entre 00:00 et 06:00 : la veille est proposée
     return section('💰 Bénéfice réel', `
       <div class="pf-big ${p.net < 0 ? 'neg' : ''}"><div class="pf-big-l">Ce qui reste dans ta poche</div><div class="pf-big-v">${money(p.net)}</div></div>
       <div class="pf-lines">
@@ -597,7 +599,7 @@
 
       <h4>📣 Sponsor du jour</h4>
       <div class="pf-sp">
-        <input type="date" id="pf-date" value="${today}" max="${today}" onchange="zrSpEdit(this.value)">
+        <input type="date" id="pf-date" value="${spDay}" max="${today}" onchange="zrSpEdit(this.value)">
         <input type="text" id="pf-eur" inputmode="decimal" placeholder="Montant en €" value="${todayEntry && todayEntry.eur ? todayEntry.eur : ''}">
         <button id="pf-save" onclick="zrSpSave()">Enregistrer</button>
       </div>
@@ -746,6 +748,81 @@
     }catch(e){}
   }
 
+  /* ---------- 📅 Bénéfice net par jour d'expédition ----------
+     Jour d'une commande = jour où ZR l'a passée à « Prêt à expédier » (zr.readyAt, lu dans l'historique ZR par le relais).
+     Tout ce qui lui arrive ensuite (livrée, retour), même des jours après, est compté dans CE jour-là.
+     Sponsor et dépenses : ceux saisis pour ce jour. Section indépendante des autres chiffres de la page. */
+  const nightDay = () => { const n = new Date(); return dayKey(n.getHours() < 6 ? n.getTime() - DAY : n.getTime()); };   // à 00:30, la journée saisie est celle qui vient de finir
+  const readyAt = o => { const z = o.zr || {}; return z.parcelId && z.readyAt && z.readyFor === z.parcelId ? z.readyAt : ''; };
+  const costOfOrder = o => o.costTotal != null ? Number(o.costTotal) || 0 : (o.profit != null ? (Number(o.total) || 0) - Number(o.profit) : 0);
+  const needReady = () => allOrders().filter(o => !o.swap && !isHand(o) && o.zr && o.zr.parcelId && !readyAt(o) && !['', 'created', 'cancelled'].includes(stageOf(o)));
+  function byDay(){
+    const ALL = allOrders().filter(o => !o.swap), D = {}, day = k => D[k] || (D[k] = {k, sent: 0, del: 0, ret: 0, way: 0, hand: 0, off: 0, sales: 0, cost: 0, fee: 0, back: 0, est: 0, pend: 0, noCost: 0, list: []});
+    const learned = {};
+    ALL.forEach(o => { const rp = Number((o.zr || {}).returnPrice); if(rp > 0){ const c = custOf(o); learned[c.wilayaCode + '|' + c.deliveryType] = rp; if(!learned[c.wilayaCode]) learned[c.wilayaCode] = rp; } });
+    let wait = 0;
+    ALL.forEach(o => {
+      const hand = isHand(o), st = stageOf(o), at = hand ? (st === 'delivered' ? Z(o).finalAt : '') : readyAt(o);
+      if(!at){ if(!hand && o.zr && o.zr.parcelId && st === 'created') wait++; return; }
+      const d = day(dayKey(at)), cost = costOfOrder(o), fee = deliveryFee(o), total = Number(o.total) || 0;
+      if(st === 'cancelled'){ d.off++; return; }
+      const row = {o, st, v: null};
+      if(hand) d.hand++; else d.sent++;
+      if(st === 'delivered'){ if(!hand) d.del++; d.sales += total; d.cost += cost; d.fee += fee; row.v = total - cost - fee; if(!cost) d.noCost++; }
+      else if(st === 'returned'){ const c = custOf(o), rp = Number((o.zr || {}).returnPrice) > 0 ? Number(o.zr.returnPrice) : (d.est++, learned[c.wilayaCode + '|' + c.deliveryType] || learned[c.wilayaCode] || SP.retDefault); d.ret++; d.back += rp; row.v = -rp; }
+      else { d.way++; d.pend += total - cost - fee; }
+      d.list.push(row);
+    });
+    Object.entries(SP.days || {}).forEach(([k, e]) => { if(e && Number(e.eur) > 0){ const d = day(k); d.sp = spDa(e); d.eur = Number(e.eur); } });
+    Object.values(EX || {}).forEach(e => { if(e && Number(e.amount) > 0 && e.date) { const d = day(e.date); d.ex = (d.ex || 0) + Number(e.amount); } });
+    const l = Object.values(D).filter(d => d.k <= dayKey(Date.now())).sort((a, b) => b.k.localeCompare(a.k));
+    l.forEach(d => { d.net = d.sales - d.cost - d.fee - d.back - (d.sp || 0) - (d.ex || 0); });
+    return {l, wait};
+  }
+  const djOpen = new Set();
+  window.zrDjToggle = (k, v) => { v ? djOpen.add(k) : djOpen.delete(k); };
+  function daySection(){
+    const {l, wait} = byDay(), miss = needReady().length, s = n => n > 1 ? 's' : '';
+    const ln = (t, v, neg) => `<div class="pf-l"><span>${t}</span><b class="${neg ? 'neg' : 'pos'}">${neg ? '− ' : '+ '}${money(v)}</b></div>`;
+    const row = d => `<details class="dj"${djOpen.has(d.k) ? ' open' : ''} ontoggle="zrDjToggle('${d.k}',this.open)"><summary>
+        <div class="dj-t"><b>${new Date(d.k + 'T00:00:00').toLocaleDateString('fr-FR', {weekday: 'long', day: 'numeric', month: 'long'})}</b><strong class="${d.net < 0 ? 'neg' : 'pos'}">${d.net < 0 ? '− ' : ''}${money(Math.abs(d.net))}</strong></div>
+        <div class="dj-n"><span><b>${d.sent}</b>expédiée${s(d.sent)}</span><span class="ok"><b>${d.del}</b>livrée${s(d.del)}</span><span class="ko"><b>${d.ret}</b>retour${s(d.ret)}</span><span class="wa"><b>${d.way}</b>en route</span></div>
+        ${d.sent ? `<div class="st-stack">${[['ok', d.del], ['bad', d.ret], ['mid', d.way]].map(([c, n]) => n ? `<div class="${c}" style="flex:${n}"></div>` : '').join('')}</div>` : ''}
+        <div class="dj-s">${d.way ? `⏳ Pas encore fini : jusqu'à <b>${money(d.net + d.pend)}</b> si tout est livré` : d.sent || d.hand ? '✅ Journée terminée' : 'Aucun colis expédié ce jour'}</div></summary>
+      ${d.sales ? ln('Ventes livrées', d.sales) + ln("Prix d'achat", d.cost, 1) + ln('Livraison ZR', d.fee, 1) : ''}
+      ${d.ret ? ln('Retours ZR' + (d.est ? ` <small>${d.est} estimé${s(d.est)}</small>` : ''), d.back, 1) : ''}
+      ${ln('Sponsor' + (d.eur ? ` <small>${Math.round(d.eur * 100) / 100} €</small>` : (SP.days || {})[d.k] ? '' : ' <small>pas saisi pour ce jour</small>'), d.sp || 0, 1)}
+      ${d.ex ? ln('Dépenses extra', d.ex, 1) : ''}
+      <div class="pf-l pf-tot"><span>= Bénéfice net</span><b class="${d.net < 0 ? 'neg' : 'pos'}">${d.net < 0 ? '− ' : ''}${money(Math.abs(d.net))}</b></div>
+      ${d.noCost ? `<div class="st-warn">⚠️ ${d.noCost} commande${s(d.noCost)} livrée${s(d.noCost)} sans prix d'achat : le bénéfice est trop haut.</div>` : ''}
+      ${d.hand ? `<div class="st-hint" style="margin:8px 0 0">🤝 Avec ${d.hand} vente${s(d.hand)} en main propre ce jour-là.</div>` : ''}${d.off ? `<div class="st-hint" style="margin:8px 0 0">${d.off} colis annulé${s(d.off)}, pas compté${s(d.off)}.</div>` : ''}
+      <div class="dj-l">${d.list.map(({o, st, v}) => `<div onclick="zrStatsOpen('${esc(o.id)}')"><span><bdi>${esc(custOf(o).name || 'Cliente')}</bdi><small>${st === 'delivered' ? (isHand(o) ? 'Main propre' : 'Livrée') : st === 'returned' ? 'Retour' : 'En route'} · ${esc(wilayaOf(o))}</small></span><b class="${v == null ? '' : v < 0 ? 'neg' : 'pos'}">${v == null ? '⏳' : (v < 0 ? '− ' : '+ ') + money(Math.abs(v))}</b></div>`).join('')}</div>
+    </details>`;
+    const shown = listMore.dj ? l : l.slice(0, LIST_MAX), rest = l.length - LIST_MAX;
+    return section('📅 Bénéfice net par jour', `<div id="dj-load" class="st-hint">${loadMsg(miss)}</div>
+      ${wait ? `<div class="pf-pend" style="margin:0 0 10px">📦 <b>${wait}</b> colis pas encore « Prêt à expédier » : compté${s(wait)} le jour où ${wait > 1 ? 'ils le seront' : 'il le sera'}.</div>` : ''}
+      ${l.length ? shown.map(row).join('') + (rest > 0 ? `<button class="pf-more" onclick="zrListMore('dj')">${listMore.dj ? 'Afficher moins ▲' : `Afficher plus (${rest}) ▼`}</button>` : '') : '<div class="st-empty">Pas encore de colis expédié</div>'}`,
+      'Jour = « Prêt à expédier » chez ZR. Une commande livrée ou retournée plus tard reste comptée dans son jour. Touchez un jour pour le détail.');
+  }
+  // colis d'avant : leur date est demandée à ZR une seule fois, par petits paquets, les plus récents d'abord
+  let readyRun = false, readyStuck = false;
+  const loadMsg = m => !m ? '' : readyStuck ? `⚠️ ${m} commande${m > 1 ? 's' : ''} sans date chez ZR pour le moment : pas encore comptée${m > 1 ? 's' : ''} ici.` : `⏳ Lecture des dates chez ZR : encore ${m} commande${m > 1 ? 's' : ''}…`;
+  async function fillReady(){
+    if(readyRun || !window.zrCall) return; readyRun = true; readyStuck = false;
+    const tried = new Set(); let bad = 0;
+    try{
+      while(bad < 3){
+        const v = document.getElementById('view-statistiques'); if(!v || !v.classList.contains('active')) break;
+        const ids = needReady().filter(o => !tried.has(o.id)).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 12).map(o => o.id);
+        if(!ids.length) break;
+        ids.forEach(i => tried.add(i));
+        try{ const j = await window.zrCall('/ready', {ids}); Object.entries(j.ready || {}).forEach(([id, r]) => { const o = allOrders().find(x => x.id === id); if(o && o.zr) Object.assign(o.zr, r); }); bad = 0; }catch(e){ bad++; await new Promise(z => setTimeout(z, 2000)); }
+        const el = document.getElementById('dj-load'), m = needReady().length; if(el) el.textContent = loadMsg(m);
+        if(tried.size % 60 === 0) maybeRender();
+      }
+    }finally{ readyRun = false; readyStuck = tried.size > 0 && needReady().every(o => tried.has(o.id)); if(tried.size) maybeRender(); }
+  }
+
   /* ---------- 🗄️ Sauvegarde : état + clé ---------- */
   let bkInfo = null;
   async function loadBackup(){
@@ -797,7 +874,7 @@
     const profit = zrNet - sum(delivered, costOf) - sp - ex;
     return {zrNet, profit, nDel: delivered.length, nRet: returned.length, sp, ex};
   };
-  window.renderStatsPage = function(){ render(); if(!bkInfo) loadBackup(); };
+  window.renderStatsPage = function(){ render(); if(!bkInfo) loadBackup(); setTimeout(fillReady, 600); };
   window.statsOnData = maybeRender;
   function init(){
     css();
@@ -916,6 +993,10 @@
       .pf-sp input{flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:inherit;font:inherit;font-size:14px;}
       .pf-sp input[type=date]{flex:1 1 140px;} .pf-sp #pf-eur{flex:1 1 100px;}
       .pf-sp button,.pf-set button{border:none;border-radius:10px;padding:10px 14px;background:var(--plum);color:#fff;font:inherit;font-weight:700;cursor:pointer;}
+      .dj{border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:10px;} .dj summary{list-style:none;cursor:pointer;} .dj summary::-webkit-details-marker{display:none;} .dj[open] summary{padding-bottom:10px;margin-bottom:4px;border-bottom:1px solid var(--line);}
+      .dj-t{display:flex;justify-content:space-between;align-items:baseline;gap:10px;} .dj-t b{font-size:14.5px;} .dj-t b:first-letter{text-transform:uppercase;} .dj-t strong{font-size:19px;white-space:nowrap;} .dj .pos{color:var(--st-ok);} .dj .neg{color:var(--st-bad);}
+      .dj-n{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:10px;} .dj-n span{font-size:12px;color:var(--mauve-dark);} .dj-n b{display:block;font-size:18px;color:var(--plum);} html[data-theme="dark"] .dj-n b{color:inherit;} .dj-n .ok b{color:var(--st-ok);} .dj-n .ko b{color:var(--st-bad);} .dj-n .wa b{color:var(--st-mid);}
+      .dj-s{font-size:12.5px;margin-top:9px;color:var(--mauve-dark);} .dj-l{margin-top:10px;} .dj-l>div{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-size:13.5px;cursor:pointer;} .dj-l small{display:block;font-size:12px;color:var(--mauve-dark);} .dj-l b{white-space:nowrap;}
       .pf-days{margin-top:10px;display:flex;flex-direction:column;gap:4px;}
       .pf-more{display:block;width:100%;margin-top:6px;padding:9px;border:1px dashed var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit;font-size:13px;font-weight:600;cursor:pointer;}
       .ex-f select{flex:1 1 160px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:inherit;font:inherit;font-size:14px;}
