@@ -219,7 +219,7 @@
       PN.addListener('pushNotificationActionPerformed', a => {
         const d = (a && a.notification && a.notification.data) || {};
         if(d.kind === 'photos') setTimeout(dailyPhotos, 800);
-        if(d.kind === 'site' && window.openSiteOrder) window.openSiteOrder(String(d.id || '').replace(/^(o|ex)-/, ''));
+        if(d.kind === 'site' && window.openSiteOrder) window.openSiteOrder(/^o-/.test(d.id || '') ? String(d.id).slice(2) : '');   // « ex-… » = exemple, pas de commande
       });
       // app ouverte : le module Android affiche déjà la notification reçue (presentationOptions « alert ») → ne pas la refaire ici (doublon)
       // app ouverte au moment de l'heure : bandeau pour lancer

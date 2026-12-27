@@ -10,7 +10,13 @@
    ===================================================================== */
 (function(){
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const all = () => (typeof orders !== 'undefined' ? orders : []);
+  // commande lue sur le serveur avant que la liste en direct soit à jour : gardée jusqu'à la prochaine vraie synchro
+  let ahead = null;
+  const all = () => {
+    if(typeof orders === 'undefined') return [];
+    if(ahead && !orders.some(o => o.id === ahead.id)) orders.push(ahead);
+    return orders;
+  };
   const me = () => (typeof currentUser !== 'undefined' && currentUser && currentUser.name) || '';
   const da = n => Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ') + ' DA';
   const clean = p => window.phoneClean ? window.phoneClean(p) : String(p || '').replace(/\D/g, '');
@@ -434,17 +440,66 @@
     on('[data-wa]', b => send(o, b.dataset.wa, 'wa')); on('[data-sms]', b => send(o, b.dataset.sms, 'sms')); on('[data-cp]', b => send(o, b.dataset.cp, 'copy'));
   }
 
-  /* 🔔 toucher la notification « SITE » : cette page s'ouvre sur la bonne commande (attend la connexion et les données) */
+  /* 🔔 toucher la notification « SITE » : cette page s'ouvre sur la bonne commande.
+     Elle est lue directement sur le serveur : au réveil du téléphone, la connexion en direct peut mettre
+     plus d'une minute à revenir et la liste affichée est encore l'ancienne. */
+  let openTimer = null;
+  async function pull(id){   // transaction = lecture serveur, sans passer par la connexion en direct ni la copie du téléphone
+    const d = await withTimeout(db.runTransaction(tx => tx.get(ref(id))), 12000);
+    if(!d.exists) return null;
+    const o = d.data(), l = all(), k = l.findIndex(x => x.id === id);
+    if(k >= 0) l[k] = o; else { ahead = o; l.push(o); }
+    return o;
+  }
   window.openSiteOrder = id => {
-    let n = 0;
-    const t = setInterval(() => {
-      if(++n > 80) return clearInterval(t);
-      const b = document.querySelector('.tab-btn[data-tab="siteconfirm"]'); if(!b || !me() || !all().length) return;
-      const o = all().find(x => x.id === id);
-      if(!active()) b.click();
-      if(o || n > 30){ clearInterval(t); if(o && !done(o)) open(id); }
-    }, 400);
+    clearInterval(openTimer);
+    const end = Date.now() + 120000; let went = false, busyPull = false, tries = 0;
+    const stopIt = () => clearInterval(openTimer);
+    const show = o => {
+      stopIt();
+      if(!done(o)){ render(); badge(); return open(id); }
+      tab = 'ok'; render(); toast('Déjà confirmée' + (cf(o).okBy ? ' par ' + cf(o).okBy : '')); showOrderDetail(id);
+    };
+    const step = async () => {
+      if(Date.now() > end) return stopIt();
+      const b = document.querySelector('.tab-btn[data-tab="siteconfirm"]'); if(!b || !me()) return;   // connexion pas encore faite
+      if(!went){ went = true; q = ''; const s = document.getElementById('sc-q'); if(s) s.value = ''; tab = 'todo'; close(); b.click(); }
+      if(!id) return stopIt();                                   // notification d'exemple : juste la page
+      if(!active()) return stopIt();                             // parti ailleurs entre-temps : on ne le ramène pas ici
+      const o = all().find(x => x.id === id); if(o) return show(o);
+      if(busyPull) return;
+      busyPull = true; const mine = openTimer;
+      if(!tries++) toast('⏳ Ouverture de la commande…');
+      try{
+        const got = await pull(id);
+        if(mine !== openTimer || !active()) return;
+        if(got) return show(got);
+        stopIt(); const off = cancelled.some(x => x.id === id);
+        if(off){ tab = 'no'; render(); }
+        toast(off ? 'Cette commande a été annulée' : 'Cette commande a été annulée ou supprimée', true);
+      }catch(e){
+        if(mine !== openTimer) return;
+        if(tries >= 5){ stopIt(); toast('Pas de connexion — la commande s\'affichera dès le retour d\'Internet', true); }
+        else await new Promise(z => setTimeout(z, 1500));
+      }finally{ busyPull = false; }
+    };
+    openTimer = setInterval(step, 400);
   };
+  /* retour dans l'app : la connexion en direct peut être morte sans que le téléphone le sache → on la refait
+     tout de suite, sinon une nouvelle commande n'apparaît que bien plus tard */
+  let hiddenAt = 0, relinking = false;
+  async function relink(){
+    if(relinking || busy || typeof db === 'undefined' || !db || !me() || !navigator.onLine) return;
+    relinking = true;
+    try{ await db.disableNetwork(); }catch(e){}
+    try{ await db.enableNetwork(); }catch(e){}
+    relinking = false;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if(document.hidden){ hiddenAt = Date.now(); return; }
+    if(hiddenAt && Date.now() - hiddenAt > 30000) relink();
+    hiddenAt = 0; refresh();
+  });
 
   /* ---------- mise à jour automatique + rappels ---------- */
   function badge(){
@@ -487,7 +542,7 @@
       b.classList.add('active'); s.classList.add('active'); try{ closeSidebar(); }catch(e){}
       listen(); render(); try{ loadOrders().then(() => refresh()); loadProducts(); }catch(e){}
     });
-    const old = window.zrOnOrders; window.zrOnOrders = function(){ if(old) old.apply(this, arguments); refresh(); };
+    const old = window.zrOnOrders; window.zrOnOrders = function(){ ahead = null; if(old) old.apply(this, arguments); refresh(); };
     setInterval(tick, 20000); setTimeout(tick, 4000);
     const lo = document.getElementById('btn-logout'); if(lo) lo.addEventListener('click', () => { if(cancelUnsub){ cancelUnsub(); cancelUnsub = null; } cancelled = []; close(); badge(); });
   }
