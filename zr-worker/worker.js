@@ -819,22 +819,24 @@ async function dailySummary(force){
 
 /* ---------- 📸 Photos du jour (heure d'Algérie) ---------- */
 const PHOTO_TIMES = ['06:00'];
-const PHOTO_TEST = {day: '2026-12-19', time: '04:10'};   // essai unique demandé par l'admin
+const PHOTO_RETRY = 6 * 60;   // pas partie à l'heure (base ou Firebase indisponible) → réessayée chaque minute jusqu'à midi (avant : 3 min seulement)
 async function dailyPhotosPush(force){
   const now = new Date(Date.now() + 3600 * 1000);
   const day = now.toISOString().slice(0, 10), hm = now.toISOString().slice(11, 16);
   const mins = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const cur = mins(hm);
-  const due = PHOTO_TIMES.concat(PHOTO_TEST.day === day ? [PHOTO_TEST.time] : []).find(t => cur >= mins(t) && cur <= mins(t) + 3);
+  const due = PHOTO_TIMES.find(t => cur >= mins(t) && cur <= mins(t) + PHOTO_RETRY);
   if(!due && !force) return {skip: 'pas l\'heure', hm};
   const key = force ? day + ' test-' + hm : day + ' ' + due;
-  const st = await fsGetDoc('meta/photoDaily').catch(() => null);
+  const st = await fsGetDoc('meta/photoDaily');   // illisible → erreur → on réessaie la minute suivante (jamais d'envoi sans savoir)
   if(!force && st && st.last === key) return {skip: 'déjà envoyée', key};
   const {subs, all, admins} = await adminSubs();
+  // réservée AVANT l'envoi : si l'écriture échoue on n'envoie pas (sinon elle sonnerait chaque minute)
+  if(subs.length && !force) await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString(), ok: 0, error: ''});
   if(subs.length) await fcmSend(subs, [{id: 'ph-' + key.replace(/\W/g, ''), kind: 'photos', ttl: 6 * 3600, title: '📸 Photos du jour',
     body: 'Appuyez : les anciennes photos sont supprimées et les photos disponibles (avec prix) + collages sont téléchargées.'}]);
-  // marquée « envoyée » seulement si au moins un téléphone l'a reçue → sinon on réessaie la minute suivante (jusqu'à 06:03)
-  if(subs.length && fcmLast.ok > 0) await fsSetDoc('meta/photoDaily', {last: key, at: new Date().toISOString()});
+  // aucun téléphone ne l'a reçue → réservation annulée : réessai la minute suivante
+  if(subs.length && !force) await fsSetDoc('meta/photoDaily', {last: fcmLast.ok > 0 ? key : '', at: new Date().toISOString(), ok: fcmLast.ok, error: fcmLast.error});
   return {sent: subs.length, phones: all.length, admins: [...admins], users: all.map(s => s.user || '(vide)'), last: fcmLast};
 }
 
@@ -1675,6 +1677,7 @@ export default {
         if(tok){ out.thisPhone = all.some(x => x.fcm === tok); } }catch(e){}
       try{ out.last = await fsGetDoc('meta/pushDiag'); }catch(e){}
       try{ const st = await fsGetDoc('meta/pushState'); out.cron = st && st.at || null; }catch(e){}
+      try{ const p = await fsGetDoc('meta/photoDaily'); out.photos = p && {last: p.last || '', at: p.at || ''}; }catch(e){}
       // sans connexion : seulement l'état technique, jamais de nom, de téléphone ni de texte de notification
       if(!(await staff(req))) return new Response(JSON.stringify(out), {headers: {...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store'}});
       try{ const h = await fsGetDoc('meta/pushLog'); out.sends = JSON.parse((h && h.list) || '[]'); }catch(e){}

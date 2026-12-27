@@ -118,6 +118,8 @@
       rows.push(line(!!d.thisPhone, 'Ce téléphone est enregistré', d.thisPhone ? (d.subs + ' téléphone(s) enregistré(s) au total') : 'Fermez et rouvrez l\'app, puis refaites le test.'));
       const cronAge = d.cron ? Math.round((Date.now() - Date.parse(d.cron)) / 60000) : null;
       rows.push(line(cronAge !== null && cronAge <= 3, 'Le relais vérifie chaque minute', cronAge === null ? 'Aucun passage enregistré.' : 'Dernier passage il y a ' + cronAge + ' min.'));
+      if(d.photos){ const j = new Date(Date.now() + 3600000).toISOString(), auj = String(d.photos.last).slice(0, 10) === j.slice(0, 10), tot = j.slice(11, 16) < '06:00';
+        rows.push(line(auj || (tot ? null : false), 'Photos du jour (6:00)', d.photos.at ? 'Dernier envoi : ' + new Date(d.photos.at).toLocaleString('fr-FR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : 'Jamais envoyée.')); }
       if(d.last && d.last.at) rows.push(line(!d.last.error && d.last.ok > 0, 'Dernier envoi', d.last.ok + ' envoyée(s), ' + d.last.fail + ' échec(s)' + (d.last.error ? '<br>' + String(d.last.error).replace(/</g, '&lt;') : '')));
     }
     rows.push('<div style="margin-top:8px;font-size:12.5px;opacity:.85;">Si tout est ✅, une notification « ✅ Notifications activées » vient d\'arriver. Fermez l\'app : les prochaines arriveront quand même.</div>');
