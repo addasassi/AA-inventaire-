@@ -387,6 +387,14 @@
   #btn-new-order .nob-txt{flex:1;font-size:17px;font-weight:800;line-height:1.2;}
   #btn-new-order .nob-txt small{display:block;font-size:12px;font-weight:600;opacity:.9;}
   #btn-new-order .nob-go{font-size:26px;font-weight:700;opacity:.9;z-index:1;}
+  /* 📦 Commandes | 🌐 Site web */
+  .ot-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--card);border-radius:18px;padding:6px;margin-bottom:14px;box-shadow:0 6px 20px -12px rgba(58,38,50,.35);}
+  .ot-tabs button{border:0;background:transparent;border-radius:13px;min-height:48px;padding:8px 6px;font:inherit;font-size:15px;font-weight:800;color:var(--mauve-dark,#6b4152);display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;cursor:pointer;}
+  .ot-tabs button.active{background:linear-gradient(135deg,#3a2632,#6b4152);color:#fff;box-shadow:0 4px 10px -4px rgba(58,38,50,.6);}
+  .ot-tabs #ot-site.active{background:linear-gradient(135deg,#5b2a86,#8d4fc4);}
+  .ot-tabs b{min-width:24px;height:24px;padding:0 7px;border-radius:999px;background:#c0392b;color:#fff;font-size:13px;line-height:24px;text-align:center;}
+  .ot-tabs b[hidden]{display:none;}
+  #ordersHome.on-site #btn-new-order,#ordersHome.on-site #tg-box,#ordersHome.on-site .order-filters,#ordersHome.on-site .oc-cut-btn{display:none !important;}
   .order-filters{border:0 !important;border-radius:20px !important;padding:12px !important;margin-top:14px !important;box-shadow:0 6px 20px -12px rgba(58,38,50,.35);}
   .order-filters .of-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--cream,#f6efe9);border-radius:14px;padding:4px;margin-bottom:12px;}
   .order-filters .of-seg .chip{border:0;background:transparent;border-radius:11px;padding:9px 4px;font-size:13px;font-weight:700;color:var(--mauve-dark,#6b4152);white-space:nowrap;}
@@ -1024,6 +1032,10 @@
 
   <section class="view" id="view-commandes">
     <div id="ordersHome">
+      <div class="ot-tabs" role="tablist">
+        <button type="button" role="tab" class="active" id="ot-main" aria-selected="true">📦 Commandes</button>
+        <button type="button" role="tab" id="ot-site" aria-selected="false">🌐 Site web <b id="ot-site-n" hidden>0</b></button>
+      </div>
       <button class="btn-primary" id="btn-new-order"><span class="nob-ico">＋</span><span class="nob-txt">Nouvelle commande<small>Ajouter une commande cliente</small></span><span class="nob-go">›</span></button>
 
       <div class="order-filters">
@@ -2802,6 +2814,7 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
       loadCustomers().then(renderClients);
     }
     if(btn.dataset.tab === 'commandes'){
+      setOrdersTab('main');
       showOrdersHome();
       loadUsers().then(()=> loadOrders().then(renderOrdersHistory));
     }
@@ -3389,7 +3402,7 @@ function renderDashboard(){
   // après la dernière ligne ✂️ (comme dans Commandes), sinon celles d'aujourd'hui
   const dashCut = window.ocLastCutAt ? window.ocLastCutAt() : '';
   if(dashCut){
-    document.getElementById('dash-orders').textContent = orders.filter(o=> (o.createdAt || '') > dashCut).length;
+    document.getElementById('dash-orders').textContent = orders.filter(o=> !siteWaiting(o) && orderInAt(o) > dashCut).length;
     document.getElementById('dash-orders-label').textContent = 'Commandes après ✂️';
   } else {
     document.getElementById('dash-orders').textContent = ordersToday;
@@ -5030,6 +5043,22 @@ function populateOrderEmployeeFilter(){
   sel.innerHTML = '<option value="">Tous</option>' + names.map(n=>`<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
   if(names.includes(current)) sel.value = current;
 }
+/* ---------- 🌐 Commandes du site : onglet à part jusqu'à leur confirmation ----------
+   Pas encore confirmée = onglet « Site web ». Confirmée = liste « Commandes », rangée à l'heure de la
+   confirmation (sinon elle passerait sous la ligne ✂️ sans qu'on la voie). */
+let ordersTab = 'main';
+function siteWaiting(o){ return !!o && (o.source === 'site' || o.source === 'shopify') && o.toConfirm !== false && !o.zr; }
+function orderInAt(o){ return ((o.source === 'site' || o.source === 'shopify') && (o.inAt || (o.cf && o.cf.okAt))) || o.createdAt || ''; }
+window.siteWaiting = siteWaiting; window.orderInAt = orderInAt;
+function setOrdersTab(t, draw){
+  ordersTab = t; window.ocPickMode = false;
+  const site = t === 'site';
+  document.getElementById('ordersHome').classList.toggle('on-site', site);
+  [['ot-main', !site], ['ot-site', site]].forEach(([id, on])=>{ const b = document.getElementById(id); b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+  if(draw) renderOrdersHistory();
+}
+document.getElementById('ot-main').addEventListener('click', ()=> setOrdersTab('main', true));
+document.getElementById('ot-site').addEventListener('click', ()=> setOrdersTab('site', true));
 /* ---------- Commandes différées ---------- */
 let ordersFilterDeferredOnly = false;
 function getTodayIsoDate(){
@@ -5064,7 +5093,9 @@ function getFilteredOrders(){
   const employee = document.getElementById('of-employee').value;
   const dateFrom = document.getElementById('of-date-from').value;
   const dateTo = document.getElementById('of-date-to').value;
+  if(ordersTab === 'site') return orders.filter(siteWaiting);
   return orders.filter(o=>{
+    if(siteWaiting(o)) return false;
     if(ordersFilterDeferredOnly && !stillDeferred(o)) return false;
     if(employee && o.createdBy !== employee) return false;
     const orderDate = localDay(o.createdAt);
@@ -5111,32 +5142,42 @@ function renderOrdersHistory(){
   const wrap = document.getElementById('ordersHistory');
   const summaryEl = document.getElementById('ordersSummary');
   const filtered = getFilteredOrders();
+  const onSite = ordersTab === 'site', nSite = orders.filter(siteWaiting).length;
+  { const b = document.getElementById('ot-site-n'); b.textContent = nSite; b.hidden = !nSite; }
   { const t = localDay(new Date().toISOString());
     document.getElementById('of-filter-today').classList.toggle('active',
       document.getElementById('of-date-from').value === t && document.getElementById('of-date-to').value === t); }
-  if(orders.length === 0){
+  if(onSite && !nSite){
+    wrap.innerHTML = '<div class="empty"><h3>Aucune commande du site en attente</h3><p>Les nouvelles commandes du site arrivent ici. Une fois confirmées, elles passent dans « Commandes ».</p></div>';
+    summaryEl.innerHTML = '';
+    return;
+  }
+  if(!onSite && orders.length === nSite){
     wrap.innerHTML = '<div class="empty"><h3>Aucune commande</h3><p>Les commandes enregistrées apparaîtront ici.</p></div>';
     summaryEl.innerHTML = '';
     return;
   }
   const filterActive = ordersFilterDeferredOnly || document.getElementById('of-employee').value || document.getElementById('of-date-from').value || document.getElementById('of-date-to').value;
   const filteredTotal = filtered.reduce((sum,o)=> sum + Number(o.total || 0), 0);
-  summaryEl.innerHTML = filterActive
+  summaryEl.innerHTML = onSite
+    ? `<div class="os-line"><span class="os-num">${nSite}</span><span class="os-lbl">commande${nSite>1?'s':''} du site à confirmer</span></div>`
+    : filterActive
     ? `<div class="os-line"><span class="os-num">${filtered.length}</span><span class="os-lbl">commande${filtered.length>1?'s':''} correspondante${filtered.length>1?'s':''}</span></div>`
-    : `<div class="os-line"><span class="os-num">${orders.length}</span><span class="os-lbl">commande${orders.length>1?'s':''} au total</span></div>`;
+    : `<div class="os-line"><span class="os-num">${filtered.length}</span><span class="os-lbl">commande${filtered.length>1?'s':''} au total</span></div>`;
   if(filtered.length === 0){
     wrap.innerHTML = '<div class="empty"><h3>Aucun résultat</h3><p>Aucune commande ne correspond à ces filtres.</p></div>';
     return;
   }
   const isAdmin = currentUser && currentUser.role === 'admin';
-  let sorted = filtered.slice().sort((window.orderNewFirst && !window.ocPickMode) ? window.orderNewFirst : (a,b)=> b.createdAt.localeCompare(a.createdAt));
-  const vfBar = window.verifyBar ? window.verifyBar() : '';
-  if(window.verifyOnly) sorted = sorted.filter(o=> o.verify);
-  if(window.verifyOnly && !sorted.length){ wrap.innerHTML = vfBar + '<div class="empty"><h3>Rien à vérifier ici</h3><p>Aucune commande « à vérifier » avec ces filtres.</p></div>'; return; }
+  let sorted = filtered.slice().sort((window.orderNewFirst && !window.ocPickMode) ? window.orderNewFirst : (a,b)=> orderInAt(b).localeCompare(orderInAt(a)));
+  if(onSite) sorted.sort((a,b)=> String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const vfBar = !onSite && window.verifyBar ? window.verifyBar() : '';
+  if(!onSite && window.verifyOnly) sorted = sorted.filter(o=> o.verify);
+  if(!onSite && window.verifyOnly && !sorted.length){ wrap.innerHTML = vfBar + '<div class="empty"><h3>Rien à vérifier ici</h3><p>Aucune commande « à vérifier » avec ces filtres.</p></div>'; return; }
   // filtre « seulement après la dernière ligne ✂️ » (toucher le compteur dans le résumé)
   const lastCutAt = window.ocLastCutAt ? window.ocLastCutAt() : '';
-  if(window.ocNewOnly && lastCutAt){
-    sorted = sorted.filter(o=> (o.createdAt || '') > lastCutAt);
+  if(!onSite && window.ocNewOnly && lastCutAt){
+    sorted = sorted.filter(o=> orderInAt(o) > lastCutAt);
     if(!sorted.length){
       window.ordersShown = [];
       if(window.zrLabelsButton) window.zrLabelsButton([]);
@@ -5185,7 +5226,7 @@ function renderOrdersHistory(){
       ${(()=>{ const n = o.customer && o.customer.deliveryType !== 'main' ? wilayaNum(o.customer) : 0; return n ? `<div class="oc-wnum" title="Wilaya ${n}">${String(n).padStart(2,'0')}</div>` : ''; })()}
     </div>`;
   }).join('');
-  if(window.ocInsertCuts) window.ocInsertCuts(wrap, sorted);   // lignes de séparation entre les lots
+  if(window.ocInsertCuts && !onSite) window.ocInsertCuts(wrap, sorted);   // lignes de séparation entre les lots
   if(vfBar) wrap.insertAdjacentHTML('afterbegin', vfBar);   // 🔎 compteur « à vérifier »
 }
 /* Photos rondes des articles d'une commande (on voit d'un coup d'œil ce qui a été commandé) */

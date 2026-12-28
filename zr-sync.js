@@ -199,7 +199,8 @@
           o._force = true; prepare(o); delete o._force;
           if(!o.zr) throw new Error('non configuré');
           o.toConfirm = false;
-          await db.collection('orders').doc(o.id).set({zr: o.zr, zrDesc: o.zrDesc, customer: o.customer, toConfirm: false}, {merge: true});
+          if(o.source === 'site' || o.source === 'shopify') o.inAt = new Date().toISOString();   // confirmée maintenant : au-dessus de la ligne ✂️
+          await db.collection('orders').doc(o.id).set(Object.assign({zr: o.zr, zrDesc: o.zrDesc, customer: o.customer, toConfirm: false}, o.inAt ? {inAt: o.inAt} : {}), {merge: true});
         }
         const j = await call('/send', {id: o.id, force: true});
         if(j.zr && j.zr.tracking) toast('🚚 Envoyée à ZR Express — ' + j.zr.tracking);
@@ -345,6 +346,10 @@
   /* ---------- Sélection des commandes + menu « Actions » (bordereaux A6 / A4, supprimer) ---------- */
   const selected = new Set();
   let shown = [];
+  // moment où la commande est entrée dans la liste (site : à la confirmation) — sert aux lignes ✂️
+  const inAt = o => window.orderInAt ? window.orderInAt(o) : (o.createdAt || '');
+  const waits = o => !!(window.siteWaiting && window.siteWaiting(o));   // site, pas encore confirmée : autre onglet
+  const onSite = () => { const h = document.getElementById('ordersHome'); return !!h && h.classList.contains('on-site'); };
   const printable = o => !!(o && o.zr && o.zr.tracking);
   const sel = () => shown.filter(o => selected.has(o.id));
   function selectBox(o){
@@ -386,9 +391,9 @@
   function newCountInSummary(){
     const sum = document.getElementById('ordersSummary'); if(!sum) return;
     let el = sum.querySelector('.os-new');
-    if(!cuts.length || (!shown.length && !window.ocNewOnly)){ if(el) el.remove(); return; }
+    if(onSite() || !cuts.length || (!shown.length && !window.ocNewOnly)){ if(el) el.remove(); return; }
     const last = cuts[0].at;
-    const fresh = shown.filter(o => (o.createdAt || '') > last);
+    const fresh = shown.filter(o => inAt(o) > last);
     if(!el){ el = document.createElement('div'); el.className = 'os-new'; sum.appendChild(el); }
     el.style.cursor = 'pointer';
     el.onclick = () => {
@@ -411,8 +416,8 @@
   window.ocLastCutAt = () => cuts[0] ? cuts[0].at : '';
   /* ordre de la liste et des bordereaux : d'abord le lot ✂️ (selon l'enregistrement : une commande confirmée après
      la ligne reste toujours au-dessus), puis l'heure d'arrivée (Telegram si connue, sinon l'enregistrement) */
-  const lotOf = o => cuts.reduce((n, c) => n + ((o.createdAt || '') > c.at ? 1 : 0), 0);
-  const cameAt = o => Date.parse(o.tgAt || o.createdAt || 0) || 0;
+  const lotOf = o => cuts.reduce((n, c) => n + (inAt(o) > c.at ? 1 : 0), 0);
+  const cameAt = o => Date.parse(o.tgAt || inAt(o) || 0) || 0;
   window.orderNewFirst = (a, b) => lotOf(b) - lotOf(a) || cameAt(b) - cameAt(a) || (b.tgMid || 0) - (a.tgMid || 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
 
   /* ---------- Ligne de séparation (lots) ----------
@@ -438,7 +443,7 @@
   function addCut(){
     const all = (typeof orders !== 'undefined' ? orders : []);
     const last = cuts[0] ? cuts[0].at : '';
-    const n = all.filter(o => (o.createdAt || '') > last).length;
+    const n = all.filter(o => !waits(o) && inAt(o) > last).length;
     let m = document.getElementById('ocCutModal');
     if(!m){ m = document.createElement('div'); m.id = 'ocCutModal'; document.body.appendChild(m);
       m.addEventListener('click', e => { if(e.target === m) m.classList.remove('show'); }); }
@@ -481,7 +486,7 @@
     const at = new Date(Date.parse(olderAt) + 1).toISOString();
     const all = (typeof orders !== 'undefined' ? orders : []);
     const lower = cuts.find(c => c.at < at);
-    const n = all.filter(o => (o.createdAt || '') < at && (!lower || (o.createdAt || '') > lower.at)).length;
+    const n = all.filter(o => !waits(o) && inAt(o) < at && (!lower || inAt(o) > lower.at)).length;
     const me = (typeof currentUser !== 'undefined' && currentUser) ? currentUser.name : '';
     window.ocPickMode = false;
     try{
@@ -504,20 +509,20 @@
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'oc-pick';
         b.textContent = '✂️ Ligne ici';
-        const olderAt = sorted[i + 1].createdAt;
+        const olderAt = inAt(sorted[i + 1]);
         b.onclick = e => { e.stopPropagation(); window.ocPickAt(olderAt); };
         wrap.insertBefore(b, cards[i + 1]);
       }
     }
     if(!cuts.length) return;
     const fmt = iso => new Date(iso).toLocaleString('fr-FR', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
-    const oldest = sorted.reduce((m, o) => o.createdAt < m ? o.createdAt : m, sorted[0].createdAt);
+    const oldest = sorted.reduce((m, o) => inAt(o) < m ? inAt(o) : m, inAt(sorted[0]));
     cuts.forEach((c, k) => {
       if(c.at < oldest) return;                                // ligne plus ancienne que la liste affichée
-      const i = sorted.findIndex(o => (o.createdAt || '') < c.at);
+      const i = sorted.findIndex(o => inAt(o) < c.at);
       const newer = cuts[k - 1] ? cuts[k - 1].at : '9999';
-      const below = sorted.filter(o => o.createdAt < c.at && (!cuts[k + 1] || o.createdAt > cuts[k + 1].at)).length;
-      const above = k === 0 ? sorted.filter(o => o.createdAt > c.at).length : 0;
+      const below = sorted.filter(o => inAt(o) < c.at && (!cuts[k + 1] || inAt(o) > cuts[k + 1].at)).length;
+      const above = k === 0 ? sorted.filter(o => inAt(o) > c.at).length : 0;
       const el = document.createElement('div');
       el.className = 'oc-cut';
       el.onclick = () => window.ocRemoveCut(c.at);
@@ -530,7 +535,7 @@
   // sélection rapide : seulement les commandes au-dessus de la dernière ligne
   window.ocSelectNew = () => {
     const last = cuts[0] ? cuts[0].at : '';
-    shown.forEach(o => (o.createdAt || '') > last ? selected.add(o.id) : selected.delete(o.id));
+    shown.forEach(o => inAt(o) > last ? selected.add(o.id) : selected.delete(o.id));
     document.querySelectorAll('.oc-check input').forEach(c => { const m = (c.getAttribute('onchange') || '').match(/zrToggle\('([^']+)'/); if(m) c.checked = selected.has(m[1]); });
     updateBar();
   };
