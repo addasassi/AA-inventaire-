@@ -82,9 +82,8 @@
   }
 
   /* ---------- ⛔ rupture de stock ---------- */
-  // stock d'un article reconnu ; un modèle à couleurs reconnu sans couleur n'est pas « en rupture » tant qu'une couleur reste
+  // stock d'un article reconnu (la photo de vitrine est une vraie couleur, avec son propre stock)
   const stockOf = k => { const {productId, colorIndex} = parseCartKey(k), p = products.find(x => x.id === productId); if(!p) return {n: 0};
-    if(colorIndex === null && (p.colors || []).length && !(Number(p.qty) > 0)) return {n: 0, color: p.colors.some(c => Number(c.qty) > 0)};
     return {n: Math.max(0, Number(getAvailableStock(productId, colorIndex)) || 0)}; };
   const need = d => { const m = new Map(); d.rows.forEach(r => { if(r.key) m.set(r.key, (m.get(r.key) || 0) + 1); }); return m; };
   // la 1re arrivée dans Telegram garde les pièces : [{q: pièces déjà prises, who: cliente}] pour les suivantes
@@ -98,7 +97,7 @@
     return out;
   }
   // articles sans stock d'une commande préparée → [{k, name, img, st, q}]
-  const ruptures = d => [...need(d)].map(([k, q]) => { const i = cartLineInfo(k), s = stockOf(k); return i && s.n < q && !s.color ? {k, q, st: s.n, name: i.name, img: i.img} : null; }).filter(Boolean);
+  const ruptures = d => [...need(d)].map(([k, q]) => { const i = cartLineInfo(k), s = stockOf(k); return i && s.n < q ? {k, q, st: s.n, name: i.name, img: i.img} : null; }).filter(Boolean);
   // mémoire des corrections : un article remplacé faute de stock n'est PAS une erreur de lecture
   const cartLow = () => Object.keys(cart).filter(k => !(window.isPackKey && window.isPackKey(k)) && cartLineInfo(k)).map(k => ({k, q: cart[k], st: stockOf(k).n, name: cartLineInfo(k).name})).filter(x => x.st < x.q);
 
@@ -111,7 +110,7 @@
     if(!items.size && !open) miss.push('aucun article');
     let sum = 0; const rup = new Map(), h = held(g);
     items.forEach((q, k) => { const i = cartLineInfo(k), s = stockOf(k), st = s.n; if(!i){ miss.push('article supprimé du stock'); return; } sum += i.price * q;
-      if(st < q){ miss.push(i.name + (s.color ? ' : couleur à choisir' : st > 0 ? ' : ' + st + ' en stock' : ' : rupture')); rup.set(k, s.color ? 'COULEUR ?' : st > 0 ? st + ' SUR ' + q : 'RUPTURE'); }
+      if(st < q){ miss.push(i.name + (st > 0 ? ' : ' + st + ' en stock' : ' : rupture')); rup.set(k, st > 0 ? st + ' SUR ' + q : 'RUPTURE'); }
       else if(h.has(k) && st - h.get(k).q < q) warn.push((st === 1 ? 'Dernière pièce' : 'Dernières pièces') + ' de ' + i.name + ' : déjà dans la commande de ' + h.get(k).who); });
     const bd = bundleDiscount([...items].map(([k, q]) => { const i = cartLineInfo(k); return i ? {productId: parseCartKey(k).productId, price: i.price, qty: q} : null; })); sum -= bd.total || 0;
     const ph = window.phoneCheck ? window.phoneCheck(f.phone || f.phoneBad || '') : {ok: !!f.phone, level: 'ok'};
@@ -146,7 +145,7 @@
       }
       const v = review(g, d), f = d.info, ok = !v.miss.length; if(ok) ready++;
       const items = [...v.items].map(([k, q]) => { const x = cartLineInfo(k) || {name: '?', price: 0, img: ''}, no = v.rup.get(k); return `<div class="tg-it${no ? ' no' : ''}">${no ? '<em>' + no + '</em>' : ''}<img src="${esc(x.img)}" alt=""><b>${esc(x.name)}</b>${q > 1 ? '<i>×' + q + '</i>' : ''}<small>${Number(x.price).toFixed(0)} DA</small></div>`; }).join('');
-      const lost = [...v.rup].map(([k, t]) => { const x = cartLineInfo(k) || {name: '?'}; return `<div class="tg-rup"><div>⛔ <b>${esc(x.name)}</b> ${t === 'RUPTURE' ? 'en rupture : à remplacer' : t === 'COULEUR ?' ? ': choisissez la couleur' : ': pas assez en stock (' + t.toLowerCase() + ')'}</div><div><button type="button" data-swap="${i}|${esc(k)}">🔁 Remplacer</button><button type="button" class="x" data-drop="${i}|${esc(k)}">✕ Retirer</button></div></div>`; }).join('')
+      const lost = [...v.rup].map(([k, t]) => { const x = cartLineInfo(k) || {name: '?'}; return `<div class="tg-rup"><div>⛔ <b>${esc(x.name)}</b> ${t === 'RUPTURE' ? 'en rupture : à remplacer' : ': pas assez en stock (' + t.toLowerCase() + ')'}</div><div><button type="button" data-swap="${i}|${esc(k)}">🔁 Remplacer</button><button type="button" class="x" data-drop="${i}|${esc(k)}">✕ Retirer</button></div></div>`; }).join('')
         + d.rows.map((r, n) => r.old ? `<div class="tg-mem"><span>${r.key ? '🔁 ' + esc(r.old.name) + ' → ' + esc((cartLineInfo(r.key) || {name: '?'}).name) : '✕ Retiré : ' + esc(r.old.name)}</span><button type="button" data-undo="${i}|${n}">Annuler</button></div>` : '').join('');
       const ask = d.rows.map((r, n) => (r.key && r.s === 'sure') || r.skip ? '' : `<div class="tg-ask"><img class="q" src="${esc(r.t)}" alt=""><div><div class="tg-w">${r.s === 'bar' ? '🚫 Barré : non compté' : r.key ? '✅ Choisi' : r.s === 'none' ? '❌ Introuvable : « Modifier » pour l\'ajouter' : '👉 Choisissez le bon modèle'}</div><div class="tg-cs">` +
         r.cands.map(c => { const x = cartLineInfo(c.key) || {name: ''}, p = parseCartKey(c.key), st = getAvailableStock(p.productId, p.colorIndex); return `<button type="button" class="${r.key === c.key ? 'on' : ''}" ${st <= 0 && r.key !== c.key ? 'disabled' : ''} data-pick="${i}|${n}|${esc(c.key)}"><img src="${esc(imgOf(c.key))}" alt=""><small>${st > 0 ? esc(x.name) : 'Rupture'}</small></button>`; }).join('') +
@@ -190,7 +189,7 @@
   function swapPanel(g, k){
     const from = cartLineInfo(k), p0 = products.find(p => p.id === parseCartKey(k).productId); if(!from || !p0) return;
     const m = document.createElement('div'); m.className = 'tg-sw'; const d0 = draftOf(g), inOrder = d0 ? need(d0) : new Map(), h = held(g);
-    const all = []; products.forEach(p => ((p.colors || []).length ? p.colors.map((c, i) => i) : [null]).forEach(ci => { const key = makeCartKey(p.id, ci), n = stockOf(key).n - (inOrder.get(key) || 0) - (h.has(key) ? h.get(key).q : 0); if(key !== k && n > 0) all.push({key, p, n, i: cartLineInfo(key)}); }));
+    const all = []; products.forEach(p => [null].concat((p.colors || []).map((c, i) => i)).forEach(ci => { const key = makeCartKey(p.id, ci), n = stockOf(key).n - (inOrder.get(key) || 0) - (h.has(key) ? h.get(key).q : 0); if(key !== k && n > 0) all.push({key, p, n, i: cartLineInfo(key)}); }));
     const tile = x => `<button type="button" data-to="${esc(x.key)}"><img loading="lazy" src="${esc(x.i.img)}" alt=""><b>${esc(x.i.name)}</b><small>${Number(x.i.price).toFixed(0)} DA · ${x.n} en stock</small></button>`;
     const near = (a, b) => Math.abs(a.i.price - from.price) - Math.abs(b.i.price - from.price), low = s => String(s || '').toLowerCase();
     const show = q => { const w = low(q).trim().split(/\s+/).filter(Boolean);

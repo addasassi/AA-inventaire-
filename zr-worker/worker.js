@@ -1329,7 +1329,7 @@ export class PhotoScan{
     if(wait.length){
       const items = await this.refresh();
       // article ↔ clé de l'app (« id » ou « id::color::n »), comme dans stockLight : pièce 0 = article, pièce n = couleur n
-      const at = (pid, code, base) => { const p = items[pid]; if(!p) return null; const n = base ? 0 : p.pieces.findIndex((x, i) => i && x.k === code); if(n < 0) return null; return {key: n ? pid + '::color::' + (n - 1) : pid, name: p.n + (n ? '#' + n : ''), q: p.pieces[n].q, color: !n && p.pieces.slice(1).some(x => x.q > 0)}; };
+      const at = (pid, code, base) => { const p = items[pid]; if(!p) return null; const n = base ? 0 : p.pieces.findIndex((x, i) => i && x.k === code); if(n < 0) return null; return {key: n ? pid + '::color::' + (n - 1) : pid, name: p.n + (n ? '#' + n : ''), q: p.pieces[n].q}; };   // la photo de vitrine (pièce 0) est une vraie couleur, avec son propre stock
       const info = new Map(), stock = new Map();
       this.rows('SELECT pid, code, base, ar, px FROM prints').forEach(r => { const a = at(r.pid, r.code, r.base); if(a){ info.set(a.key, a); stock.set(a.key, {px: new Uint8Array(r.px), ar: r.ar}); } });
       const learned = this.rows('SELECT pid, code, ar, px FROM learn ORDER BY at DESC LIMIT 400').map(r => { const a = at(r.pid, r.code, !r.code); return a && {key: a.key, px: new Uint8Array(r.px), ar: r.ar}; }).filter(Boolean);
@@ -1344,8 +1344,8 @@ export class PhotoScan{
           }
         }catch(e){ err = String(e && e.message || e).slice(0, 120); }
         const again = err && m.tries < 2, sure = res.filter(x => x.sure).map(x => info.get(x.key)).filter(Boolean);
-        this.sql.exec('UPDATE q SET tries = tries + 1, done = ?, res = ? WHERE mid = ?', again ? 0 : 1, JSON.stringify(sure.filter(a => !(a.q > 0) && !a.color).map(a => ({k: a.key, name: a.name, st: 0}))), m.mid);
-        await this.ctx.storage.put('last', {at: new Date().toISOString(), vues: res.length, sures: sure.length, rupture: sure.filter(a => !(a.q > 0) && !a.color).length, err});
+        this.sql.exec('UPDATE q SET tries = tries + 1, done = ?, res = ? WHERE mid = ?', again ? 0 : 1, JSON.stringify(sure.filter(a => !(a.q > 0)).map(a => ({k: a.key, name: a.name, st: 0}))), m.mid);
+        await this.ctx.storage.put('last', {at: new Date().toISOString(), vues: res.length, sures: sure.length, rupture: sure.filter(a => !(a.q > 0)).length, modeles: sure.slice(0, 8).map(a => a.name + ' : ' + a.q), err});
       }
     }
     if(this.rows("SELECT 1 AS x FROM q WHERE done = 0 AND file <> '' LIMIT 1").length){ await this.ctx.storage.setAlarm(Date.now() + (wait.length ? 1500 : 100)); return; }
