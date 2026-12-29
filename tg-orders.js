@@ -220,12 +220,11 @@
     m.querySelector('.go').onclick = () => { m.remove(); goOrders(); setTimeout(() => { const c = [...document.querySelectorAll('#tg-box .tg-card')].find(c => c.dataset.g === gid(l[0].g)); if(c) c.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 500); };
   }
   async function tellGroup(g, d, r){
-    const said = g.msgs[0].rupSaid || [], l = r.filter(x => !said.includes(x.k)); if(!l.length) return;
-    const id = gid(g) + '|' + l.map(x => x.k).join(','); if(told.has(id)) return; told.add(id);
+    const l = r, id = gid(g) + '|' + l.map(x => x.k).join(','); if(told.has(id)) return; told.add(id);   // le relais sait ce qui a déjà été dit
     // une photo = un article : on répond sur la photo elle-même ; sinon sur le 1er message de la commande
     const n = d.rows.findIndex(x => x.key === l[0].k), on = l.length === 1 && d.rows.length === g.photos.length && g.photos[n] ? g.photos[n].id : gid(g);
     try{ const auth = await firebase.auth().currentUser.getIdToken();
-      const q = await fetch(API + '/tg/rupture', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: gid(g), on, items: l.map(x => ({k: x.k, name: x.name, st: x.st, q: x.q})), auth})});
+      const q = await fetch(API + '/tg/rupture', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: gid(g), on, ids: g.msgs.map(m => m.id), items: l.map(x => ({k: x.k, name: x.name, st: x.st, q: x.q})), auth})});
       if(!q.ok) throw new Error('groupe ' + q.status);
     }catch(e){ console.warn('rupture', e); setTimeout(() => told.delete(id), 60000); }
   }
@@ -440,5 +439,5 @@
     document.addEventListener('visibilitychange', () => { if(!document.hidden) prepareNext(); });
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
-  window.tgOrders = {group, open, _prep: prepareNext, _drafts: () => drafts_, _review: () => drafts().map(g => { const d = draftOf(g); return d ? review(g, d).miss : null; }), _set: l => { msgs = l; render(); }, _photo: (id, b) => urls.set(id, Promise.resolve(b)), _active: () => active};
+  window.tgOrders = {group, open, home: goOrders, _prep: prepareNext, _drafts: () => drafts_, _review: () => drafts().map(g => { const d = draftOf(g); return d ? review(g, d).miss : null; }), _set: l => { msgs = l; render(); }, _photo: (id, b) => urls.set(id, Promise.resolve(b)), _active: () => active};
 })();

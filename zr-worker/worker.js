@@ -17,6 +17,9 @@
    Les identifiants ZR restent ici : ils ne sont jamais dans l'application.
    ===================================================================== */
 
+import decodeJpeg from './jpeg.js';
+import {scan as scanPhoto} from './photo-scan.js';
+
 const ZR = 'https://api.zrexpress.app/api/v1';
 const FS_PROJECT = 'aa-inventaire';
 const FS_KEY = 'AIzaSyAfMIEi1MynF82Jp1j1J1BFQM5w8182JTo';
@@ -1178,6 +1181,7 @@ async function tgStatus(env){
     }
     out.hook = true; out.linked = !!cfg.chatId; out.title = cfg.title || '';
     if(cfg.chatId){ try{ const m = await tg(env, 'getChatMember', {chat_id: cfg.chatId, user_id: me.id}); out.admin = m.status === 'administrator'; }catch(e){ out.admin = false; } }
+    try{ out.scan = await scanCall(env, '/stat'); }catch(e){ out.scan = {ok: false}; }
     if(info.url === TG_HOOK && info.last_error_message && Date.now() / 1000 - info.last_error_date < 3600) out.error = info.last_error_message;
   }catch(e){ out.error = String(e && e.message || e).slice(0, 160); }
   return out;
@@ -1224,6 +1228,7 @@ async function tgWebhook(req, env, ctx){
   // une erreur ici renvoie 500 : Telegram renvoie le message plus tard, aucune commande perdue
   const fresh = await fsPatch(path, {id: path.split('/')[1], chat, mid: m.message_id, at: new Date(m.date * 1000).toISOString(), from: String((m.from && m.from.first_name) || ''),
     text, photo, status: 'new'}, false);
+  if(fresh) ctx.waitUntil(scanCall(env, '/add', {mid: m.message_id, chat, file: photo ? photo.big : '', text}).catch(() => {}));   // ⛔ rupture ? lue par le relais, app fermée
   // emoji seul = fin d'une commande. Si ses infos sont sur une capture (pas de numéro écrit), on prévient ici.
   if(fresh && !photo && !/[\p{L}\p{N}]/u.test(text.replace(/[\u20E3\uFE0F]/g, '')) && /\p{Extended_Pictographic}/u.test(text)) ctx.waitUntil((async () => {
     const prev = await fsGetDoc(`tgMsgs/${chat.replace('-', 'g')}_${String(m.message_id - 1).padStart(10, '0')}`);
@@ -1250,27 +1255,125 @@ async function tgFile(req, env){
   return new Response(g.body, {headers: {...CORS, 'Content-Type': /png$/i.test(f.file_path) ? 'image/png' : /webp$/i.test(f.file_path) ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400'}});
 }
 
-/* ⛔ l'app a reconnu un article en rupture dans une commande du groupe → le bot répond sous la commande.
-   Lecture ET écriture avec l'identité du téléphone (règles Firestore) ; rupSaid sur le message + condition updateTime :
-   deux téléphones ouverts en même temps ne font qu'une réponse. */
+/* ⛔ Rupture dans une commande du groupe, SANS ouvrir l'app.
+   Durable Object « PhotoScan » : chaque photo du groupe est comparée ici aux empreintes du stock (tgPrints, envoyées par l'app
+   une fois par photo) ; modèle reconnu à coup sûr ET stock à 0 → notification sur les téléphones + réponse du bot sous la photo.
+   Pourquoi un objet à part : la lecture d'une photo prend ~0,4 s de calcul (limite d'une page du relais gratuit : 0,01 s ; ici : 30 s),
+   et il traite tout dans l'ordre, donc jamais deux réponses pour le même article. Un doute → rien n'est dit, l'app demandera. */
+const scanOf = env => env.SCAN ? env.SCAN.get(env.SCAN.idFromName('tg')) : null;
+const scanCall = async (env, path, body) => { const s = scanOf(env); if(!s) return {ok: false}; const r = await s.fetch('https://scan' + path, {method: 'POST', body: JSON.stringify(body || {})}); return r.json(); };
+const tgOnly = t => !/[\p{L}\p{N}]/u.test(String(t || '').replace(/[\u20E3\uFE0F]/g, ''));
+export class PhotoScan{
+  constructor(ctx, env){
+    this.ctx = ctx; this.env = env; this.sql = ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS q(mid INTEGER PRIMARY KEY, chat TEXT, at INTEGER, file TEXT, text TEXT, tries INTEGER DEFAULT 0, done INTEGER DEFAULT 0, res TEXT)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS said(mid INTEGER, k TEXT, at INTEGER, app INTEGER, PRIMARY KEY(mid, k))');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS prints(id TEXT PRIMARY KEY, sig INTEGER, pid TEXT, code TEXT, base INTEGER, ar REAL, px BLOB)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS learn(id TEXT PRIMARY KEY, at TEXT, pid TEXT, code TEXT, ar REAL, px BLOB)');
+  }
+  rows(q, ...a){ return this.sql.exec(q, ...a).toArray(); }
+  async fetch(req){
+    if(this.env.FCM_SA) FCM_SA = this.env.FCM_SA;
+    const path = new URL(req.url).pathname, b = await req.json().catch(() => ({}));
+    if(path === '/add'){
+      this.sql.exec('INSERT OR IGNORE INTO q(mid, chat, at, file, text) VALUES(?, ?, ?, ?, ?)', b.mid, b.chat, Date.now(), b.file || '', b.text || '');
+      // on attend 6 s de calme (photos + numéro arrivent à la suite), 25 s au plus
+      const first = this.rows('SELECT MIN(at) AS a FROM q WHERE done = 0')[0].a || Date.now();
+      await this.ctx.storage.setAlarm(Math.min(Date.now() + 6000, first + 25000)); return Response.json({ok: true});
+    }
+    if(path === '/say') return Response.json(await this.say(b.chat, b.mids, b.on, b.items, true));
+    if(path === '/stat') return Response.json({ok: true, photos: this.rows('SELECT COUNT(*) AS n FROM prints')[0].n, attente: this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0')[0].n, last: (await this.ctx.storage.get('last')) || null});
+    return Response.json({ok: false}, {status: 404});
+  }
+  // dit une seule fois par article et par commande ; réservé AVANT l'envoi (rien d'asynchrone entre la lecture et l'écriture)
+  async say(chat, mids, on, items, app, who){
+    const now = Date.now(), has = x => mids.some(m => this.rows('SELECT 1 AS x FROM said WHERE mid = ? AND k = ?', m, x.k).length)
+      || (!app && this.rows('SELECT 1 AS x FROM said WHERE app = 1 AND k = ? AND mid BETWEEN ? AND ? AND at > ?', x.k, on - 15, on + 15, now - 9e5).length);
+    const fresh = items.filter(x => !has(x)); if(!fresh.length) return {ok: true, sent: 0};
+    fresh.forEach(x => this.sql.exec('INSERT OR REPLACE INTO said(mid, k, at, app) VALUES(?, ?, ?, ?)', on, x.k, now, app ? 1 : 0));
+    const text = '⚠️ ' + (fresh.length > 1 ? 'هذو المودالات rupture، لازم يتبدلو' : 'هذا المودال rupture، لازم يتبدل') + ' :\n' + fresh.map(x => '• ' + x.name + (x.st > 0 ? ' (باقي ' + x.st + ' برك)' : '')).join('\n');
+    try{ await tg(this.env, 'sendMessage', {chat_id: chat, text, reply_parameters: {message_id: on, allow_sending_without_reply: true}}); }
+    catch(e){ if(app){ fresh.forEach(x => this.sql.exec('DELETE FROM said WHERE mid = ? AND k = ?', on, x.k)); return {ok: false}; } }   // photo lue ici : la notification part quand même
+    if(app) await this.notify(on, fresh, who);
+    return {ok: true, sent: fresh.length, fresh};
+  }
+  async notify(mid, items, who){
+    const names = [...new Set(items.map(x => x.name))];
+    await pushNotify([{id: 'rup-' + mid, kind: 'tgrup', ttl: 6 * 3600, title: '⛔ مودال rupture في طلبية', body: names.join('، ').slice(0, 140) + ' — لازم ' + (names.length > 1 ? 'يتبدلو' : 'يتبدل') + (who ? ' · ' + who : '')}]).catch(() => {});
+  }
+  // empreintes du stock : on ne relit que celles qui ont changé (1 lecture si rien n'a bougé)
+  async refresh(){
+    const [idx, light] = await Promise.all([fsGetDoc('meta/tgPrints'), fsGetDoc('meta/stockLight')]);
+    let m = {}; try{ m = JSON.parse((idx && idx.m) || '{}'); }catch(e){}
+    const mine = new Map(this.rows('SELECT id, sig FROM prints').map(r => [r.id, r.sig]));
+    if(Object.keys(m).length) mine.forEach((s, id) => { if(!(id in m)) this.sql.exec('DELETE FROM prints WHERE id = ?', id); });
+    const todo = Object.keys(m).filter(id => mine.get(id) !== m[id]).slice(0, 1500), base = FS.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
+    for(let i = 0; i < todo.length; i += 100){
+      const r = await fetch(`${FS}:batchGet?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({documents: todo.slice(i, i + 100).map(id => base + '/tgPrints/' + encodeURIComponent(id))})});
+      if(!r.ok) throw new Error('empreintes ' + r.status);
+      (await r.json()).filter(x => x.found).forEach(x => { const d = fromFs({mapValue: {fields: x.found.fields || {}}}), px = d.px ? unb64(d.px) : null; if(px && px.length === 6912) this.sql.exec('INSERT OR REPLACE INTO prints(id, sig, pid, code, base, ar, px) VALUES(?, ?, ?, ?, ?, ?, ?)', x.found.name.split('/').pop(), Number(d.s), String(d.pid), String(d.code), d.base ? 1 : 0, Number(d.ar), px); });
+    }
+    // 🧠 photos corrigées par l'équipe : seules les nouveautés
+    const from = (await this.ctx.storage.get('learnAt')) || '';
+    const q = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({structuredQuery: {from: [{collectionId: 'tgLearn'}], where: {fieldFilter: {field: {fieldPath: 'at'}, op: 'GREATER_THAN', value: {stringValue: from}}}, orderBy: [{field: {fieldPath: 'at'}, direction: 'ASCENDING'}], limit: 400}})});
+    if(q.ok){ let last = from;
+      (await q.json()).filter(x => x.document).forEach(x => { const d = fromFs({mapValue: {fields: x.document.fields || {}}}), id = x.document.name.split('/').pop(); if(d.at > last) last = d.at;
+        if(d.k === 'p' && !d.del && d.px) this.sql.exec('INSERT OR REPLACE INTO learn(id, at, pid, code, ar, px) VALUES(?, ?, ?, ?, ?, ?)', id, d.at, String(d.pid), d.ci == null ? '' : String(d.code || '?'), Number(d.ar), unb64(d.px)); else this.sql.exec('DELETE FROM learn WHERE id = ?', id); });
+      if(last !== from) await this.ctx.storage.put('learnAt', last); }
+    let items = {}; try{ items = JSON.parse((light && light.data) || '{}').items || {}; }catch(e){}
+    return items;
+  }
+  async alarm(){
+    if(this.env.FCM_SA) FCM_SA = this.env.FCM_SA;
+    const wait = this.rows("SELECT * FROM q WHERE done = 0 AND file <> '' ORDER BY mid LIMIT 8");
+    if(wait.length){
+      const items = await this.refresh();
+      // article ↔ clé de l'app (« id » ou « id::color::n »), comme dans stockLight : pièce 0 = article, pièce n = couleur n
+      const at = (pid, code, base) => { const p = items[pid]; if(!p) return null; const n = base ? 0 : p.pieces.findIndex((x, i) => i && x.k === code); if(n < 0) return null; return {key: n ? pid + '::color::' + (n - 1) : pid, name: p.n + (n ? '#' + n : ''), q: p.pieces[n].q, color: !n && p.pieces.slice(1).some(x => x.q > 0)}; };
+      const info = new Map(), stock = new Map();
+      this.rows('SELECT pid, code, base, ar, px FROM prints').forEach(r => { const a = at(r.pid, r.code, r.base); if(a){ info.set(a.key, a); stock.set(a.key, {px: new Uint8Array(r.px), ar: r.ar}); } });
+      const learned = this.rows('SELECT pid, code, ar, px FROM learn ORDER BY at DESC LIMIT 400').map(r => { const a = at(r.pid, r.code, !r.code); return a && {key: a.key, px: new Uint8Array(r.px), ar: r.ar}; }).filter(Boolean);
+      for(const m of wait){
+        let res = [], err = '';
+        try{
+          if(stock.size){
+            const f = await tg(this.env, 'getFile', {file_id: m.file}), g = await rawFetch(`https://api.telegram.org/file/bot${String(this.env.TELEGRAM_BOT_TOKEN).trim()}/${f.file_path}`);
+            if(!g.ok) throw new Error('photo ' + g.status);
+            const u = new Uint8Array(await g.arrayBuffer());
+            if(u[0] === 0xFF && u[1] === 0xD8) res = scanPhoto(decodeJpeg(u, {useTArray: true, maxMemoryUsageInMB: 90, maxResolutionInMP: 12}), stock, learned);
+          }
+        }catch(e){ err = String(e && e.message || e).slice(0, 120); }
+        const again = err && m.tries < 2, sure = res.filter(x => x.sure).map(x => info.get(x.key)).filter(Boolean);
+        this.sql.exec('UPDATE q SET tries = tries + 1, done = ?, res = ? WHERE mid = ?', again ? 0 : 1, JSON.stringify(sure.filter(a => !(a.q > 0) && !a.color).map(a => ({k: a.key, name: a.name, st: 0}))), m.mid);
+        await this.ctx.storage.put('last', {at: new Date().toISOString(), vues: res.length, sures: sure.length, rupture: sure.filter(a => !(a.q > 0) && !a.color).length, err});
+      }
+    }
+    if(this.rows("SELECT 1 AS x FROM q WHERE done = 0 AND file <> '' LIMIT 1").length){ await this.ctx.storage.setAlarm(Date.now() + (wait.length ? 1500 : 100)); return; }
+    // tout est lu : une réponse sous chaque photo concernée, puis UNE notification par commande (séparée par la ligne d'emojis)
+    const all = this.rows('SELECT mid, chat, file, text, res FROM q WHERE done < 2 ORDER BY mid'), runs = [[]];
+    for(const m of all){ if(!m.file && tgOnly(m.text)) runs.push([]); else runs[runs.length - 1].push(m); }
+    this.sql.exec('UPDATE q SET done = 2');
+    for(const run of runs){
+      const tel = [...new Set(run.map(m => (String(m.text).match(TG_PHONE) || [''])[0]).filter(Boolean))], out = [];
+      for(const m of run){ const l = [...new Map(JSON.parse(m.res || '[]').map(x => [x.k, x])).values()]; if(!l.length) continue; const s = await this.say(m.chat, [m.mid], m.mid, l, false); (s.fresh || []).forEach(x => out.push({...x, mid: m.mid})); }
+      if(out.length) await this.notify(out[0].mid, out, tel.length === 1 ? tel[0].trim() : '');
+    }
+    const old = Date.now() - 3 * 864e5; this.sql.exec('DELETE FROM q WHERE at < ?', old); this.sql.exec('DELETE FROM said WHERE at < ?', old);
+  }
+}
+/* l'app (ouverte) a trouvé une rupture que le relais n'a pas vue (modèle choisi à la main, stock vendu entre-temps…).
+   Le message est lu avec l'identité du téléphone : ce sont les règles Firestore qui décident. */
 async function tgRupture(req, env){
-  const b = await req.json().catch(() => ({})), ID = /^[\w-]{5,40}$/;
-  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 12).map(x => ({k: String((x && x.k) || '').slice(0, 120), name: String((x && x.name) || '').replace(/\s+/g, ' ').slice(0, 80), st: Math.max(0, Number(x && x.st) || 0), q: Math.max(1, Number(x && x.q) || 1)})).filter(x => x.k && x.name);
+  const b = await req.json().catch(() => ({})), ID = /^[\w-]{5,40}$/, num = x => Number(String(x).split('_').pop());
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 12).map(x => ({k: String((x && x.k) || '').slice(0, 120), name: String((x && x.name) || '').replace(/\s+/g, ' ').slice(0, 80), st: Math.max(0, Number(x && x.st) || 0)})).filter(x => x.k && x.name);
   if(!env.TELEGRAM_BOT_TOKEN || !ID.test(b.id || '') || !items.length || typeof b.auth !== 'string' || b.auth.length < 100) return json({ok: false}, 403);
-  const head = {Authorization: 'Bearer ' + b.auth, 'Content-Type': 'application/json'};
-  const r = await realFetch(`${FS}/tgMsgs/${b.id}`, {headers: head});
+  const r = await realFetch(`${FS}/tgMsgs/${b.id}`, {headers: {Authorization: 'Bearer ' + b.auth}});
   if(!r.ok) return json({ok: false}, r.status === 404 ? 404 : 403);
-  const doc = await r.json(), m = fromFs({mapValue: {fields: doc.fields || {}}}), said = Array.isArray(m.rupSaid) ? m.rupSaid : [];
-  const cfg = (await fsGetDoc('meta/tg')) || {}; if(!m.chat || m.chat !== cfg.chatId || (m.status !== 'new' && m.status !== 'saving')) return json({ok: true, sent: 0});
-  const fresh = items.filter(x => !said.includes(x.k)); if(!fresh.length) return json({ok: true, sent: 0});
-  const save = (list, cond) => realFetch(`${FS}/tgMsgs/${b.id}?updateMask.fieldPaths=rupSaid${cond}`, {method: 'PATCH', headers: head, body: JSON.stringify({fields: toFs({rupSaid: list}).mapValue.fields})});
-  const w = await save(said.concat(fresh.map(x => x.k)).slice(-60), '&currentDocument.updateTime=' + encodeURIComponent(doc.updateTime));
-  if(!w.ok) return json({ok: [400, 409, 412].includes(w.status), sent: 0}, [400, 409, 412].includes(w.status) ? 200 : 502);   // l'autre téléphone vient de le dire
-  const on = ID.test(b.on || '') && String(b.on).startsWith(m.chat.replace('-', 'g') + '_') ? Number(String(b.on).split('_').pop()) : Number(m.mid);
-  const text = '⚠️ ' + (fresh.length > 1 ? 'هذو المودالات rupture، لازم يتبدلو' : 'هذا المودال rupture، لازم يتبدل') + ' :\n' + fresh.map(x => '• ' + x.name + (x.st > 0 ? ' (باقي ' + x.st + ' برك)' : '')).join('\n');
-  try{ await tg(env, 'sendMessage', {chat_id: m.chat, text, reply_parameters: {message_id: on || Number(m.mid), allow_sending_without_reply: true}}); }
-  catch(e){ await save(said, '').catch(() => {}); return json({ok: false}, 502); }
-  return json({ok: true, sent: fresh.length});
+  const m = fromFs({mapValue: {fields: (await r.json()).fields || {}}}), cfg = (await fsGetDoc('meta/tg')) || {};
+  if(!m.chat || m.chat !== cfg.chatId || (m.status !== 'new' && m.status !== 'saving')) return json({ok: true, sent: 0});
+  const pre = m.chat.replace('-', 'g') + '_', mids = [b.id].concat(Array.isArray(b.ids) ? b.ids.slice(0, 60) : []).filter(x => ID.test(x) && String(x).startsWith(pre)).map(num);
+  const s = await scanCall(env, '/say', {chat: m.chat, mids: [...new Set(mids)], on: mids.includes(num(b.on)) ? num(b.on) : num(b.id), items});
+  return json({ok: !!s.ok, sent: s.sent || 0}, s.ok ? 200 : 502);
 }
 
 /* ---------- HTTP ---------- */

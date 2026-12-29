@@ -124,6 +124,31 @@
     }
     if(save.length){ const d = await idb(); if(d) try{ const o = d.transaction('t', 'readwrite').objectStore('t'); save.forEach(([k, v]) => o.put(v, k)); }catch(e){} }
   }
+  /* empreintes du stock pour le relais : il reconnaît les photos de Telegram même app fermée (alerte rupture).
+     meta/tgPrints = {empreinte → photo} : seules les photos nouvelles ou changées sont envoyées, une fois pour toute l'équipe */
+  let sent_ = '', sending = false;
+  async function publishPrints(){
+    if(sending || busy || document.hidden || typeof db === 'undefined' || !db || typeof currentUser === 'undefined' || !currentUser || !products.length || (typeof productsSynced !== 'undefined' && !productsSynced) || !firebase.auth().currentUser) return;
+    sending = true;
+    try{
+      const list = stockPhotos().map(s => { const p = products.find(x => x.id === s.id), code = s.ci === null ? String(p.code || (p.id + '-0')) : String(p.colors[s.ci].code || (p.id + '-' + (s.ci + 1))); return Object.assign(s, {code, g: sig(s.img), pr: (s.id + '~' + (s.ci === null ? 'b' : 'c') + '~' + code).replace(/[^\w~-]/g, '_').slice(0, 200)}); });
+      const now = list.map(s => s.pr + s.g).sort().join('|'); if(now === sent_) return;
+      const ref = db.collection('meta').doc('tgPrints'), d = await ref.get(); let old = {}; try{ old = JSON.parse((d.exists && d.data().m) || '{}'); }catch(e){}
+      const todo = list.filter(s => old[s.pr] !== s.g), m = {}; list.forEach(s => { if(old[s.pr] === s.g) m[s.pr] = s.g; });
+      if(todo.length){
+        await prepareStock(list, () => {});
+        for(let i = 0; i < todo.length; i += 40){
+          const b = db.batch(); let n = 0;
+          todo.slice(i, i + 40).forEach(s => { const t = thumbs.get(s.key); if(!t || t.sig !== s.g) return; let x = ''; for(let k = 0; k < t.px.length; k++) x += String.fromCharCode(t.px[k]); b.set(db.collection('tgPrints').doc(s.pr), {pid: s.id, code: s.code, base: s.ci === null, s: s.g, ar: t.ar, px: btoa(x)}); m[s.pr] = s.g; n++; });
+          if(n) await b.commit();
+        }
+      }
+      if(JSON.stringify(m) !== JSON.stringify(old)) await ref.set({m: JSON.stringify(m), at: new Date().toISOString()});
+      if(Object.keys(m).length === new Set(list.map(s => s.pr)).size) sent_ = now;
+    }catch(e){ console.warn('empreintes', e); }finally{ sending = false; }
+  }
+  window.publishPrints = publishPrints;
+  setTimeout(publishPrints, 20000); setInterval(publishPrints, 60000);
   async function match(im, box, list){
     const q = pixels(im, P, P, box), ar = box.w / box.h, have = list.filter(s => thumbs.has(s.key));
     const both = (t, fast) => Math.max(inside(q, ar, t.px, t.ar, fast), inside(t.px, t.ar, q, ar, fast));

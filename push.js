@@ -219,6 +219,7 @@
       PN.addListener('pushNotificationActionPerformed', a => {
         const d = (a && a.notification && a.notification.data) || {};
         if(d.kind === 'photos') setTimeout(dailyPhotos, 800);
+        if(d.kind === 'tgrup' && window.tgOrders) setTimeout(() => window.tgOrders.home(), 1200);
         if(d.kind === 'site' && window.openSiteOrder) window.openSiteOrder(/^o-/.test(d.id || '') ? String(d.id).slice(2) : '');   // « ex-… » = exemple, pas de commande
       });
       // app ouverte : le module Android affiche déjà la notification reçue (presentationOptions « alert ») → ne pas la refaire ici (doublon)

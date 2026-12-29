@@ -7,5 +7,7 @@
   "workers_dev": true,
   "keep_vars": true,
   "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "SCAN", "class_name": "PhotoScan" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PhotoScan"] }],
   "ai": { "binding": "AI" }
 }
