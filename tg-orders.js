@@ -60,7 +60,7 @@
   const draftOf = g => { const d = drafts_.get(gid(g)); if(!d || d.sig !== gsig(g)) return null; if(products.length && d.rows.some(r => r.cands.some(c => { const im = imgOf(c.key); return !im || window.orderPhotos.sig(im) !== c.g; }))) return null; return d; };
   const clean = o => JSON.parse(JSON.stringify(o));
   async function prepareNext(){
-    if(preparing || saving || document.hidden || !currentUser || !window.orderPhotos || !window.parseOrderFull || !products.length || !algeriaDataLoaded || !(window.zrReady && window.zrReady())) return;
+    if(preparing || saving || window.quotaFull || document.hidden || !currentUser || !window.orderPhotos || !window.parseOrderFull || !products.length || !algeriaDataLoaded || !(window.zrReady && window.zrReady())) return;
     const g = drafts().reverse().find(g => closed(g) && !draftOf(g) && (failed.get(gid(g)) || 0) < Date.now());
     if(!g) return;
     preparing = gid(g); render();
@@ -77,7 +77,7 @@
       const stale = drafts_.has(d.id) && !draftOf(g);
       const kept = await db.runTransaction(async t => { const x = await t.get(ref), o = x.exists ? x.data() : null; if(o && o.sig === d.sig && !stale) return o; t.set(ref, d); return d; });
       drafts_.set(d.id, kept); failed.delete(d.id); g.photos.forEach(m => urls.delete(m.id));
-    }catch(e){ console.warn('préparation', e); failed.set(gid(g), Date.now() + 60000); }
+    }catch(e){ console.warn('préparation', e); failed.set(gid(g), Date.now() + 60000); if(window.quotaCheck) window.quotaCheck(); }
     preparing = null; render(); setTimeout(prepareNext, 50);
   }
 
@@ -140,8 +140,8 @@
       const d = products.length ? draftOf(g) : null, from = new Date(g.msgs[0].at).toLocaleTimeString('fr', {hour: '2-digit', minute: '2-digit'}) + (g.msgs[0].from ? ' · ' + esc(g.msgs[0].from) : '');
       const tools = `${i < l.length - 1 ? `<button type="button" data-a="join" data-i="${i}">🔗 Fusionner</button>` : ''}<button type="button" data-a="del" data-i="${i}" aria-label="Ignorer">🗑️</button>`;
       if(!d){
-        const bad = failed.has(gid(g)) && preparing !== gid(g);
-        return `<div class="tg-card part"><div class="tg-n">${bad ? '⚠️ Préparation impossible' : !products.length && drafts_.has(gid(g)) ? '⏳ Chargement du stock…' : '⏳ Préparation…'}</div><div class="tg-s">${g.photos.length} photo${g.photos.length > 1 ? 's' : ''} · ${from}</div>${bad ? '<div class="tg-w">Nouvel essai dans une minute</div>' : ''}<div class="tg-b"><button type="button" class="tg-go alt" data-a="open" data-i="${i}">Ouvrir à la main</button>${tools}</div></div>`;
+        const bad = failed.has(gid(g)) && preparing !== gid(g), full = window.quotaFull;
+        return `<div class="tg-card part"><div class="tg-n">${full ? '⛔ En attente : limite Firebase du jour' : bad ? '⚠️ Préparation impossible' : !products.length && drafts_.has(gid(g)) ? '⏳ Chargement du stock…' : '⏳ Préparation…'}</div><div class="tg-s">${g.photos.length} photo${g.photos.length > 1 ? 's' : ''} · ${from}</div>${full ? '<div class="tg-w">Préparée après ' + window.quotaHour(full) + ' : ne la supprimez pas</div>' : bad ? '<div class="tg-w">Nouvel essai dans une minute</div>' : ''}<div class="tg-b"><button type="button" class="tg-go alt" data-a="open" data-i="${i}">Ouvrir à la main</button>${tools}</div></div>`;
       }
       const v = review(g, d), f = d.info, ok = !v.miss.length; if(ok) ready++;
       const items = [...v.items].map(([k, q]) => { const x = cartLineInfo(k) || {name: '?', price: 0, img: ''}, no = v.rup.get(k); return `<div class="tg-it${no ? ' no' : ''}">${no ? '<em>' + no + '</em>' : ''}<img src="${esc(x.img)}" alt=""><b>${esc(x.name)}</b>${q > 1 ? '<i>×' + q + '</i>' : ''}<small>${Number(x.price).toFixed(0)} DA</small></div>`; }).join('');

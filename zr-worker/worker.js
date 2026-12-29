@@ -32,17 +32,37 @@ const realFetch = globalThis.fetch.bind(globalThis);
    échouent en silence (suivi ZR + notifications). On les compte pour s'arrêter avant la limite. */
 let subreq = 0;
 const rawFetch = (input, init) => { subreq++; return realFetch(input, init); };
+/* ⛔ limite gratuite Firebase (50 000 lectures / 20 000 écritures par jour) : Firestore répond 429 jusqu'à minuit en Californie.
+   On retient le dernier refus et la dernière réponse correcte, pour le dire clairement dans l'app (/quota). */
+const quota = {r: {no: 0, ok: 0}, w: {no: 0, ok: 0}};
+const quotaNote = (url, init, status) => {
+  const k = /:(runQuery|batchGet)/.test(url) || !init || !init.method || init.method === 'GET' ? 'r' : 'w';
+  if(status === 429) quota[k].no = Date.now(); else if(status < 400) quota[k].ok = Date.now();
+};
+// prochain minuit à Los Angeles (9:00 en Algérie l'hiver, 8:00 l'été)
+function quotaReset(now = Date.now()){
+  const f = new Intl.DateTimeFormat('en-GB', {timeZone: 'America/Los_Angeles', day: '2-digit', hour: '2-digit', hourCycle: 'h23'});
+  const part = t => Object.fromEntries(f.formatToParts(new Date(t)).map(x => [x.type, x.value])), day = part(now).day;
+  let t = Math.ceil(now / 36e5) * 36e5; for(let i = 0; i < 26 && part(t).day === day; i++) t += 36e5;
+  return new Date(t).toISOString();
+}
+let quotaAt = 0;
+async function quotaState(){
+  if(Date.now() - quotaAt > 60000){ quotaAt = Date.now(); await fetch(`${FS}/meta/settings?mask.fieldPaths=none&key=${FS_KEY}`).then(r => r.body && r.body.cancel()).catch(() => {}); }   // 1 lecture par minute au plus
+  const no = q => q.no > q.ok && Date.now() - q.no < 15 * 60000, r = no(quota.r), w = no(quota.w);
+  return {ok: true, full: r || w, lecture: r, ecriture: w, ...(r || w ? {reset: quotaReset()} : {})};
+}
 globalThis.fetch = async (input, init) => {
-  const url = typeof input === 'string' ? input : (input && input.url) || '';
-  if(url.startsWith('https://firestore.googleapis.com/') && FCM_SA){
+  const url = typeof input === 'string' ? input : (input && input.url) || '', fsUrl = url.startsWith('https://firestore.googleapis.com/');
+  if(fsUrl && FCM_SA){
     const a = await saAccess('https://www.googleapis.com/auth/datastore').catch(() => null);
     if(a){
       const h = Object.assign({}, (init && init.headers) || {}, {Authorization: 'Bearer ' + a.token});
       const r = await rawFetch(input, Object.assign({}, init || {}, {headers: h}));
-      if(r.status !== 401 && r.status !== 403) return r;
+      if(r.status !== 401 && r.status !== 403){ quotaNote(url, init, r.status); return r; }
     }
   }
-  return rawFetch(input, init);
+  const r = await rawFetch(input, init); if(fsUrl) quotaNote(url, init, r.status); return r;
 };
 const TRACK_EVERY_MS = 30 * 60 * 1000;   // état des colis : toutes les 30 min
 const MAX_ATTEMPTS = 5;
@@ -179,15 +199,18 @@ async function saveZr(id, zr, updateTime){
 /* inTransit = true : seulement les colis pas encore finis (en route / à envoyer). Avant, la liste « active » comptait aussi
    les colis livrés pas encore encaissés (30 jours) : au-delà de 300, des colis EN ROUTE n'étaient jamais suivis
    par le relais → « Ne répond pas / Annulée » vus seulement en ouvrant l'app. */
-async function activeOrders(inTransit){
+async function activeOrders(inTransit, limit = 300){
+  return ordersWhere(inTransit
+    ? {fieldFilter: {field: {fieldPath: 'zr.status'}, op: 'IN', value: {arrayValue: {values: ['queued', 'sending', 'sent', 'error'].map(v => ({stringValue: v}))}}}}
+    : {fieldFilter: {field: {fieldPath: 'zr.active'}, op: 'EQUAL', value: {booleanValue: true}}}, limit);
+}
+async function ordersWhere(where, limit){
   const r = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({structuredQuery: {
       from: [{collectionId: 'orders'}],
-      where: inTransit
-        ? {fieldFilter: {field: {fieldPath: 'zr.status'}, op: 'IN', value: {arrayValue: {values: ['queued', 'sending', 'sent', 'error'].map(v => ({stringValue: v}))}}}}
-        : {fieldFilter: {field: {fieldPath: 'zr.active'}, op: 'EQUAL', value: {booleanValue: true}}},
+      where,
       select: {fields: FIELDS.map(f => ({fieldPath: f}))},
-      limit: 300
+      limit
     }})});
   if(!r.ok) throw new Error('Firestore query ' + r.status);
   const rows = await r.json();
@@ -429,12 +452,13 @@ async function createParcel(env, o){
 }
 
 /* ---------- Envoi d'une commande (idempotent + verrou) ---------- */
-async function sendOrder(env, id, force){
+async function sendOrder(env, id, force, auto){
   const o = await getOrder(id);
   if(!o) return {ok: false, error: 'Commande introuvable'};
   const z = o.zr || {};
   if(z.parcelId) return {ok: true, zr: z};                           // déjà envoyée
   if(!force && z.status === 'error') return {ok: false, zr: z};
+  if(auto && z.status !== 'queued' && z.status !== 'sending') return {ok: false, zr: z};   // annulée entre-temps dans l'app
   if(z.status === 'sending' && Date.now() - Date.parse(z.updatedAt || 0) < 3 * 60 * 1000) return {ok: true, zr: z};
   const now = new Date().toISOString();
   const lockTime = await saveZr(id, {...z, status: 'sending', active: true, updatedAt: now}, o._updateTime);
@@ -466,7 +490,21 @@ function readyOf(h){
   const t = String(e.createdAt).replace(/(\.\d{3})\d+/, '$1'), d = new Date(t + (/Z|[+-]\d\d:?\d\d$/.test(t) ? '' : 'Z'));
   return isNaN(d) ? '' : d.toISOString();
 }
-async function trackOrder(env, o){
+/* opt.cached : la commande vient de la liste gardée par le relais (pas relue chez Firebase) → si ZR a changé quelque chose, on relit
+   la fiche AVANT d'écrire. Rien de nouveau chez ZR = aucune lecture ni écriture Firebase (avant : une écriture à chaque passage,
+   relue par tous les téléphones ouverts). opt.always : écrit même sans changement (secours sans la liste). */
+const zrKey = z => { const o = {}; Object.keys(z || {}).sort().forEach(k => { if(k !== 'lastCheck' && k !== 'updatedAt') o[k] = z[k]; }); return JSON.stringify(o); };
+async function trackSave(env, o, nz, opt){
+  const z = o.zr || {};
+  if(!opt.always && zrKey(nz) === zrKey(z)) return nz;
+  if(!opt.cached){ await saveZr(o.id, nz); return nz; }
+  const f = await getOrder(o.id);
+  if(!f) return null;                                                                    // commande supprimée
+  if(zrKey(f.zr) !== zrKey(z)) return f.zr && f.zr.parcelId ? trackOrder(env, f) : null;   // modifiée entre-temps : on repart de la vraie fiche
+  if(!(await saveZr(o.id, nz, f._updateTime))) throw new Error('fiche modifiée');         // réessayé au prochain passage
+  return nz;
+}
+async function trackOrder(env, o, opt = {}){
   const z = o.zr || {};
   if(!z.parcelId) return z;
   let p;
@@ -476,8 +514,7 @@ async function trackOrder(env, o){
     if(e && (e.status === 404 || e.status === 410)){
       const nowIso = new Date().toISOString();
       const nz = {...z, stage: 'cancelled', state: 'Supprimé chez ZR', status: 'cancelled', active: false, cancelledAt: nowIso, lastCheck: Date.now(), updatedAt: nowIso};
-      await saveZr(o.id, nz);
-      return nz;
+      return trackSave(env, o, nz, opt);
     }
     throw e;
   }
@@ -521,7 +558,8 @@ async function trackOrder(env, o){
     stateAt: ((p.state && (p.state.description || p.state.name)) || z.state) !== z.state ? nowIso : (z.stateAt || z.sentAt || nowIso),
     situationAt: (p.lastSituationUpdateAt ? new Date(String(p.lastSituationUpdateAt).replace(/(\.\d{3})\d+/, '$1') + (/Z|[+-]\d\d:?\d\d$/.test(p.lastSituationUpdateAt) ? '' : 'Z')).toISOString() : '') || ((isNoSituation(sit) ? '' : sit) !== (z.situation || '') ? nowIso : (z.situationAt || nowIso)),
     status: final ? stage : 'sent', active: !final || keep, lastCheck: Date.now(), updatedAt: nowIso};
-  await saveZr(o.id, nz);
+  const kept = await trackSave(env, o, nz, opt);
+  if(kept !== nz) return kept;
   // 🔔 push : passe à « Ne répond pas 2/3 » ou Annulée
   const lvNew = final ? 0 : nrpLevel(nz.situation), lvOld = nrpLevel(z.situation);
   if(lvNew >= 2 && lvNew !== lvOld){
@@ -533,58 +571,37 @@ async function trackOrder(env, o){
 }
 
 let cronStat = {};
-async function cron(env, fresh, budget){
+/* La liste des colis suivis est gardée dans le relais (Durable Object, table zrl). Avant : jusqu'à 300 commandes relues chez Firebase
+   toutes les 10 min + 15 par minute → la limite gratuite (50 000 lectures par jour) était atteinte et tout s'arrêtait. */
+async function cron(env, turn, budget){
   const today = new Date(Date.now() + 3600 * 1000).toISOString().slice(0, 10);   // heure d'Algérie
-  // toutes les 10 min : liste complète (1 requête) ; les autres minutes : la file d'attente restante (lecture légère)
-  let list;
-  // toutes les 10 min : colis en route ; une fois par heure : aussi les livrés pas encore encaissés
-  if(fresh) list = await activeOrders(new Date().getUTCMinutes() !== 0);
-  else{
-    const q = await fsGetDoc('meta/zrQueue').catch(() => null);
-    const ids = q && q.ids ? JSON.parse(q.ids) : [];
-    if(!ids.length) return;
-    list = await ordersByIds(ids.slice(0, 15));
-    const rest = ids.slice(15);
-    await fsSetDoc('meta/zrQueue', {ids: JSON.stringify(rest), at: new Date().toISOString()}).catch(() => {});
-  }
   const now = Date.now();
-  const dueOf = z => now - (z.lastCheck || 0) > (z.stage === 'delivered' ? 6 * 3600 * 1000
-      : (z.stage === 'out_for_delivery' || z.situation) ? 10 * 60 * 1000 : TRACK_EVERY_MS);
-  const todo = list.filter(o => { const z = o.zr || {}; return !z.parcelId || dueOf(z); });
-  // les plus urgents d'abord : jamais vérifiés / vérifiés il y a le plus longtemps
-  todo.sort((a, b) => ((a.zr || {}).lastCheck || 0) - ((b.zr || {}).lastCheck || 0));
-  cronStat = {list: list.length, due: todo.length};
-  let i = 0;
-  for(; i < todo.length; i++){
+  const s = await scanCall(env, '/zrl/next', {turn}).catch(e => ({ok: false, err: String(e && e.message || e)}));
+  if(!s.ok){ cronStat = {secours: s.err || 'liste'}; if(turn && new Date().getUTCMinutes() % 30 === 0) await cronOld(env, budget, today); return; }
+  cronStat = {list: s.n, due: s.due.length, envoi: s.send.length, sync: s.sync};
+  // commandes pas encore chez ZR : toutes les 10 min (l'app les envoie déjà elle-même tout de suite)
+  if(turn) for(const o of s.send){
+    if(subreq >= budget) break;
+    const z = o.zr || {};
+    if((!z.sendAfter || z.sendAfter <= today) && now - Date.parse(z.updatedAt || o.createdAt || 0) > 2 * 60 * 1000) await sendOrder(env, o.id, false, true).catch(() => {});
+  }
+  const done = [];
+  for(const o of s.due){
     if(subreq >= budget) break;   // on garde de la place pour envoyer les notifications
-    const o = todo[i], z = o.zr || {};
-    try{
-      if(!z.parcelId){
-        const due = !z.sendAfter || z.sendAfter <= today;
-        const old = now - Date.parse(z.updatedAt || o.createdAt || 0) > 2 * 60 * 1000;
-        if(due && old) await sendOrder(env, o.id, false);
-      }else await trackOrder(env, o);
-    }catch(e){ /* on réessaiera au prochain passage */ }
+    try{ const nz = await trackOrder(env, o, {cached: true}); done.push(nz ? {id: o.id, zr: nz} : {id: o.id, del: 1}); }
+    catch(e){ done.push({id: o.id}); }   // ZR ou Firebase occupé : la suite de la liste passe avant, puis on réessaie
   }
-  // ce qui n'a pas pu être fait : traité les minutes suivantes (avant, c'était perdu → pas de notification)
-  if(fresh){
-    const rest = todo.slice(i).filter(o => (o.zr || {}).parcelId).map(o => o.id);
-    await fsSetDoc('meta/zrQueue', {ids: JSON.stringify(rest), at: new Date().toISOString()}).catch(() => {});
+  if(done.length) await scanCall(env, '/zrl/done', {done}).catch(() => {});
+}
+// secours si la liste du relais ne répond pas : lecture directe, toutes les 30 min
+async function cronOld(env, budget, today){
+  const list = await activeOrders(true), last = o => (o.zr || {}).lastCheck || 0;
+  for(const o of list.sort((a, b) => last(a) - last(b))){
+    if(subreq >= budget) break;
+    const z = o.zr || {};
+    try{ if(z.parcelId) await trackOrder(env, o, {always: true}); else if(!z.sendAfter || z.sendAfter <= today) await sendOrder(env, o.id, false, true); }catch(e){}
   }
 }
-async function ordersByIds(ids){
-  const base = FS.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
-  const r = await fetch(`${FS}:batchGet?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({documents: ids.map(id => base + '/orders/' + encodeURIComponent(id)), mask: {fieldPaths: FIELDS}})});
-  if(!r.ok) throw new Error('Firestore batchGet ' + r.status);
-  const rows = await r.json();
-  return rows.filter(x => x.found).map(x => {
-    const o = fromFs({mapValue: {fields: x.found.fields || {}}});
-    o.id = x.found.name.split('/').pop(); o._updateTime = x.found.updateTime;
-    return o;
-  }).filter(o => o.zr && o.zr.active);
-}
-
 
 /* ======================================================================
    🔔 Notifications PUSH (même quand l'app est fermée / en arrière-plan)
@@ -1334,6 +1351,7 @@ export class PhotoScan{
     T('CREATE TABLE IF NOT EXISTS prints(id TEXT PRIMARY KEY, sig INTEGER, pid TEXT, code TEXT, base INTEGER, ar REAL, px BLOB)');
     T('CREATE TABLE IF NOT EXISTS mem(id TEXT PRIMARY KEY, k TEXT, at TEXT, js TEXT, px BLOB)');      // 🧠 corrections (photos et mots)
     T('CREATE TABLE IF NOT EXISTS lu(k TEXT PRIMARY KEY, at INTEGER, js TEXT)');                       // textes déjà lus : jamais deux fois la même question à l'IA
+    T('CREATE TABLE IF NOT EXISTS zrl(id TEXT PRIMARY KEY, chk INTEGER, every INTEGER, sent INTEGER, stage TEXT, js TEXT)');   // 🚚 colis suivis (voir cron)
     T('DROP TABLE IF EXISTS q'); T('DROP TABLE IF EXISTS learn');                                      // 1re version
   }
   rows(q, ...a){ return this.sql.exec(q, ...a).toArray(); }
@@ -1347,9 +1365,52 @@ export class PhotoScan{
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 500, Math.min(Date.now() + 6000, first + 25000))); return Response.json({ok: true});
     }
     if(path === '/edit'){ this.sql.exec('UPDATE msg SET text = ?, dr = 0 WHERE mid = ?', b.text || '', b.mid); await this.ctx.storage.setAlarm(Date.now() + 4000); return Response.json({ok: true}); }
+    if(path === '/zrl/next') return Response.json(await this.zrNext(!!b.turn));
+    if(path === '/zrl/done'){ (b.done || []).forEach(d => this.zrDone(d)); return Response.json({ok: true}); }
+    // un message attend encore (limite Firebase, coupure…) et plus aucun réveil prévu : on relance la préparation
+    if(path === '/wake'){ const w = this.late() && !(await this.ctx.storage.getAlarm()); if(w) await this.ctx.storage.setAlarm(Date.now() + 500); return Response.json({ok: true, wake: w}); }
     if(path === '/say') return Response.json(await this.say(b.chat, b.mids, b.on, b.items, true, b.who));
     if(path === '/stat') return Response.json({ok: true, photos: this.rows('SELECT COUNT(*) AS n FROM prints')[0].n, listes: !!(await this.ctx.storage.get('listsAt')), attente: this.rows('SELECT COUNT(*) AS n FROM msg WHERE dr = 0')[0].n, last: (await this.ctx.storage.get('last')) || null, fiche: (await this.ctx.storage.get('fiche')) || null});
     return Response.json({ok: false}, {status: 404});
+  }
+  late(){ return this.rows('SELECT 1 AS x FROM msg WHERE dr = 0 AND at > ? LIMIT 1', Date.now() - 864e5).length > 0; }
+  /* ---------- 🚚 liste des colis suivis ---------- */
+  zrPut(o, chk){
+    const z = o.zr || {}, wait = z.status === 'queued' || z.status === 'sending';
+    if(z.parcelId ? !(z.active || z.status === 'sent') : !wait){ this.sql.exec('DELETE FROM zrl WHERE id = ?', o.id); return; }
+    const every = z.stage === 'delivered' ? 6 * 36e5 : z.stage === 'out_for_delivery' || z.situation ? 10 * 60000 : TRACK_EVERY_MS;
+    const old = this.rows('SELECT chk FROM zrl WHERE id = ?', o.id)[0];
+    this.sql.exec('INSERT OR REPLACE INTO zrl(id, chk, every, sent, stage, js) VALUES(?, ?, ?, ?, ?, ?)', o.id, Math.max(chk || 0, Number(z.lastCheck) || 0, old ? old.chk : 0), every, z.parcelId ? 1 : 0, z.stage || '', JSON.stringify(o));
+  }
+  zrDone(d){
+    const r = this.rows('SELECT js FROM zrl WHERE id = ?', d.id)[0]; if(!r) return;
+    if(d.del) this.sql.exec('DELETE FROM zrl WHERE id = ?', d.id);
+    else if(d.zr) this.zrPut({...JSON.parse(r.js), zr: d.zr}, Date.now());
+    else this.sql.exec('UPDATE zrl SET chk = ? WHERE id = ?', Date.now(), d.id);
+  }
+  // toutes les 10 min : seulement ce qui a changé ; toutes les 3 h : tous les colis en route ; une fois par jour : aussi les livrés pas encore encaissés
+  async zrSync(){
+    const S = this.ctx.storage, now = Date.now(), t = (await S.get('zrl')) || {full: 0, all: 0, cur: ''};
+    const str = v => ({stringValue: v}), field = f => ({field: {fieldPath: f}});
+    // une fiche qui n'est plus dans la réponse complète n'est plus à suivre (sauf si la réponse est coupée par la limite)
+    const whole = (l, max, w) => { if(l.length >= max) return; const has = new Set(l.map(o => o.id)); this.rows('SELECT id FROM zrl WHERE ' + w).forEach(r => { if(!has.has(r.id)) this.sql.exec('DELETE FROM zrl WHERE id = ?', r.id); }); };
+    let n = 0;
+    if(now - t.all > 24 * 36e5){ const l = await activeOrders(false, 1000); l.forEach(o => this.zrPut(o)); whole(l, 1000, "stage = 'delivered'"); n += l.length; t.all = now; }
+    if(now - t.full > 3 * 36e5){ const l = await activeOrders(true, 600); l.forEach(o => this.zrPut(o)); whole(l, 600, "stage <> 'delivered'"); n += l.length; t.full = now; t.cur = new Date(now - 12e4).toISOString(); }
+    else{
+      const [a, b] = await Promise.all([ordersWhere({fieldFilter: {...field('zr.status'), op: 'IN', value: {arrayValue: {values: ['queued', 'sending'].map(str)}}}}, 200),
+        ordersWhere({fieldFilter: {...field('zr.updatedAt'), op: 'GREATER_THAN', value: str(t.cur)}}, 300)]);
+      a.concat(b).forEach(o => this.zrPut(o)); n += a.length + b.length;
+      if(b.length < 300) t.cur = new Date(now - 12e4).toISOString(); else t.full = 0;   // trop de changements d'un coup : relecture complète au passage suivant
+    }
+    await S.put('zrl', t); return n;
+  }
+  async zrNext(turn){
+    let sync = ''; if(turn || !(await this.ctx.storage.get('zrl'))) try{ sync = await this.zrSync(); }catch(e){ sync = String(e && e.message || e).slice(0, 80); }
+    const js = l => l.map(r => JSON.parse(r.js));
+    return {ok: true, sync, n: this.rows('SELECT COUNT(*) AS n FROM zrl')[0].n,
+      send: turn ? js(this.rows('SELECT js FROM zrl WHERE sent = 0 LIMIT 40')) : [],
+      due: js(this.rows('SELECT js FROM zrl WHERE sent = 1 AND chk + every < ? ORDER BY chk LIMIT 14', Date.now()))};
   }
   // dit une seule fois par article et par commande ; réservé AVANT l'envoi (rien d'asynchrone entre la lecture et l'écriture)
   async say(chat, mids, on, items, app, who){
@@ -1391,7 +1452,12 @@ export class PhotoScan{
     let items = {}; try{ items = JSON.parse((light && light.data) || '{}').items || {}; }catch(e){}
     return items;
   }
+  // une erreur (limite Firebase, coupure) ne perd rien : nouvel essai toutes les 5 min tant qu'une commande de moins de 24 h attend
   async alarm(){
+    try{ await this.scan(); }
+    catch(e){ await this.ctx.storage.put('fiche', {at: new Date().toISOString(), err: String(e && e.message || e).slice(0, 160)}); if(this.late()) await this.ctx.storage.setAlarm(Date.now() + 3e5); }
+  }
+  async scan(){
     if(this.env.FCM_SA) FCM_SA = this.env.FCM_SA;
     if(!this.rows('SELECT 1 AS x FROM msg WHERE dr = 0 LIMIT 1').length) return;
     const items = await this.refresh();
@@ -1441,7 +1507,8 @@ export class PhotoScan{
       // numéro pas encore écrit : on lui laisse 25 s
       if(!g.phones.length && !g.closed && Date.now() - g.msgs[g.msgs.length - 1].got < 25000){ later = 25500 - (Date.now() - g.msgs[g.msgs.length - 1].got); continue; }
       if(++n > 4){ later = later || 1500; break; }                                                                  // le reste au prochain passage
-      await this.one(g, info).catch(e => this.ctx.storage.put('fiche', {at: new Date().toISOString(), err: String(e && e.message || e).slice(0, 160)}));
+      const why = await this.one(g, info).catch(async e => { const err = String(e && e.message || e).slice(0, 160); await this.ctx.storage.put('fiche', {at: new Date().toISOString(), err}); return err; });
+      if(/ 429/.test(why)) throw new Error('limite Firebase : ' + why);                                              // réessayé plus tard, la commande reste en attente
       fin(g.msgs);
     }
     if(later) await this.ctx.storage.setAlarm(Date.now() + later);
@@ -1488,6 +1555,7 @@ export class PhotoScan{
       await this.notify(out[0].mid, out, [name, tel].filter(Boolean).join(' · '));
     }
     await this.ctx.storage.put('fiche', {at: new Date().toISOString(), ecrite: wrote, photos: ph.length, lignes: lines.length, sures: lines.filter(r => r.s === 'sure').length, complete: !!(i && i.name && i.phone && i.wilaya && (i.commune || i.office)), alerte: out.length, nom: by, err: why});   // jamais de donnée de cliente ici (page publique)
+    return why;
   }
   hash(t){ let a = 5381, b = 52711; for(let i = 0; i < t.length; i++){ const c = t.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31 + c) | 0; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + t.length; }
   async cached(k, f){ const o = this.rows('SELECT js FROM lu WHERE k = ?', k)[0]; if(o) return JSON.parse(o.js); const v = await f(); if(v !== null && v !== undefined) this.sql.exec('INSERT OR REPLACE INTO lu(k, at, js) VALUES(?, ?, ?)', k, Date.now(), JSON.stringify(v)); return v; }
@@ -1880,6 +1948,7 @@ export default {
     if(req.method === 'OPTIONS') return new Response(null, {headers: CORS});
     const path = new URL(req.url).pathname.replace(/\/+$/, '') || '/';
     if(STAFF_ONLY.includes(path) && !(await staff(req))) return json({ok: false, error: 'Réservé à l\'équipe'}, 403);
+    if(path === '/quota') return json(await quotaState());   // ⛔ limite Firebase du jour atteinte ?
     if(path === '/bot') return botCatalog(req);
     if(path === '/img') return liveImage(req, ctx);
     if(path === '/dl'){   // photo du catalogue en « pièce jointe » : le navigateur de Messenger la télécharge directement
@@ -2226,6 +2295,7 @@ export default {
       // suivi ZR chaque minute, par petits lots, sans dépasser la limite (le reste du budget sert aux notifications)
       if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; cronStat = {}; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length, ...cronStat}; });
       await step('push', async () => { const n = pushNrp.length; await pushTick(); return {nrp: n, fcm: fcmLast}; });
+      if(zrTurn) await step('telegram', () => scanCall(env, '/wake'));   // commandes restées en attente : préparées sans ouvrir l'app
       if(zrTurn) await step('annulations', () => wooPushLate());
       if(zrTurn) await step('site', async () => (await wooCall('/stock')).status);   // réveille aussi les tâches du site (pas besoin de visiteurs)
       // 23:59 en Algérie = 22:59 UTC

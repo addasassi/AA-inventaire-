@@ -97,6 +97,9 @@
       return;
     }
     try{
+      // vérifié sur le serveur : un autre téléphone l'a peut-être déjà remis en stock (jamais deux fois)
+      const srv = await withTimeout(db.collection('orders').doc(o.id).get({source: 'server'}), 15000), inf = srv.exists && srv.data().returnInfo;
+      if(inf && inf.at){ o.returnInfo = inf; beep(false); renderResult({order: o, already: true}); return; }
       const changes = await restock(o);
       lastUndo = {order: o, changes};
       beep(true);

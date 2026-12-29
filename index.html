@@ -1636,7 +1636,31 @@ function refreshAfterLateLoad(){
   try{ if(typeof renderDashboard === 'function' && document.getElementById('view-accueil') && document.getElementById('view-accueil').classList.contains('active')) renderDashboard(); }catch(e){}
   try{ if(typeof renderSidebarUser === 'function') renderSidebarUser(); }catch(e){}
 }
+/* ⛔ Limite gratuite Firebase du jour atteinte : le relais le vérifie (/quota) et l'app le dit clairement, avec l'heure du retour */
+window.quotaFull = null;
+let quotaAsked = 0;
+const quotaHour = q => new Date(q.reset).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'});
+async function quotaCheck(){
+  if(document.hidden || !navigator.onLine || Date.now() - quotaAsked < 60000) return;
+  quotaAsked = Date.now();
+  let j; try{ j = await (await fetch(AUTH_API + '/quota', {cache: 'no-store'})).json(); }catch(e){ return; }
+  if(!j || !j.ok) return;
+  window.quotaFull = j.full && j.reset ? {reset: j.reset} : null;
+  let b = document.getElementById('quota-bar');
+  if(!window.quotaFull){ if(b) b.remove(); return; }
+  if(!b){
+    b = document.createElement('div'); b.id = 'quota-bar'; b.setAttribute('role', 'status');
+    b.style.cssText = 'margin:calc(76px + env(safe-area-inset-top)) 14px -58px;padding:14px 16px;border-radius:16px;background:#8a5a1f;color:#fff;font-size:14.5px;line-height:1.45;';
+    const main = document.querySelector('.view.active') || document.getElementById('appScreen');
+    main.parentNode === document.body ? main.prepend(b) : main.parentNode.insertBefore(b, main);
+  }
+  b.innerHTML = '<b>⛔ Limite Firebase du jour atteinte</b><br>Tout repart vers ' + quotaHour(window.quotaFull) + '. Les commandes Telegram restent en attente : ne les supprimez pas.';
+}
+window.quotaCheck = quotaCheck; window.quotaHour = quotaHour;
+setInterval(()=>{ if(currentUser && (window.quotaFull || !ordersSynced || Date.now() - quotaAsked > 10*60e3)) quotaCheck(); }, 60e3);
+setTimeout(()=>{ if(currentUser && !ordersSynced) quotaCheck(); }, 15000);
 function warnStorage(){
+  quotaCheck();
   // Avant : ce message ne s'affichait qu'UNE SEULE FOIS par session, donc après la première
   // coupure réseau, toutes les sauvegardes suivantes pouvaient échouer EN SILENCE — l'app
   // affichait quand même "enregistré" alors que rien n'était envoyé à Firestore. On laisse
@@ -1644,7 +1668,7 @@ function warnStorage(){
   const now = Date.now();
   if(now - lastStorageWarnAt > 4000){
     lastStorageWarnAt = now;
-    toast('Connexion instable — enregistrement en ligne échoué, réessayez', true);
+    toast(window.quotaFull ? 'Limite Firebase du jour atteinte — retour vers ' + quotaHour(window.quotaFull) : 'Connexion instable — enregistrement en ligne échoué, réessayez', true);
   }
 }
 function escapeHtml(s){
@@ -4861,34 +4885,101 @@ let pickerMode = 'newOrder'; // 'newOrder' | 'editOrder'
 let totalManuallyEdited = false;
 
 let ordersListenerInitialized = false;
+/* Lectures Firebase (limite gratuite : 50 000 par jour) : relire TOUTES les commandes à chaque ouverture coûtait une lecture par commande.
+   Maintenant : relecture complète au plus toutes les 12 h ; entre les deux, l'app part de la copie du téléphone et n'écoute que
+   les commandes des 21 derniers jours + tout colis qui a bougé chez ZR (même ancien). Une copie incomplète → relecture complète. */
+const ORD_FULL_MS = 12*3600e3, ORD_DAYS = 21;
+let ordTouch = null;   // une ancienne commande modifiée sur CE téléphone : la liste la reprend tout de suite
+const ordMark = ()=>{ try{ return JSON.parse(localStorage.getItem('ordersFull') || 'null'); }catch(e){ return null; } };
+function ordSaveMark(docs){
+  const cut = new Date(Date.now() - ORD_DAYS*86400e3).toISOString();
+  try{ localStorage.setItem('ordersFull', JSON.stringify({at: Date.now(), cut, n: docs.filter(d=> !(d.data().createdAt >= cut)).length})); }catch(e){}
+}
 function startOrdersListener(){
   if(!FIREBASE_OK || ordersUnsub) return;
   ordersListenerInitialized = false;
-  ordersUnsub = db.collection('orders').onSnapshot({includeMetadataChanges: true}, snap=>{
-    orders = snap.docs.map(d=>d.data());
-    const fromCache = snap.metadata.fromCache;
-    if(!fromCache){ ordersSynced = true; ordersSyncWaiters.splice(0).forEach(f=>f()); }
-    if(fromCache){
-      // affichage immédiat depuis la copie du téléphone (pas d'alerte ni d'envoi ZR)
-    } else if(ordersListenerInitialized){
-      snap.docChanges().forEach(change=>{
-        if(change.type === 'added'){
-          const o = change.doc.data();
-          if(currentUser && o.createdBy && o.createdBy !== currentUser.name){
-            notifyNewOrder(o);
-          }
+  const col = db.collection('orders');
+  let off = false, offs = [], timer = null;
+  ordersUnsub = ()=>{ off = true; ordTouch = null; clearInterval(timer); offs.splice(0).forEach(f=>f()); };
+
+  const full = ()=>{
+    let last = 0;
+    ordTouch = null;
+    offs.push(col.onSnapshot({includeMetadataChanges: true}, snap=>{
+      if(off) return;
+      const live = !snap.metadata.fromCache;
+      if(live && Date.now() - last > 5*60e3){ last = Date.now(); ordSaveMark(snap.docs); }
+      ordersArrived(snap.docs.map(d=>d.data()), !live, snap.docChanges());
+    }, ()=> warnStorage()));
+  };
+
+  const mark = ordMark(), fresh = m => m && m.cut && Date.now() - m.at < ORD_FULL_MS && m.at <= Date.now();
+  if(!fresh(mark)){ full(); return; }
+  col.get({source: 'cache'}).then(c=>{
+    if(off) return;
+    if(!c.size || c.docs.filter(d=> !(d.data().createdAt >= mark.cut)).length < mark.n){ full(); return; }   // copie du téléphone incomplète
+    const all = new Map(c.docs.map(d=> [d.id, d.data()]));
+    const emit = (fromCache, changes)=> ordersArrived([...all.keys()].sort((a, b)=> a < b ? -1 : 1).map(k=> all.get(k)), fromCache, changes);
+    let ready = false;
+    emit(true, []);
+    ordTouch = (id, data)=>{ if(data && data.createdAt >= mark.cut) return; if(data) all.set(id, data); else if(!all.delete(id)) return; emit(!ready, []); };
+    // l'app reste ouverte plus de 12 h : relecture complète au retour dans l'app
+    timer = setInterval(()=>{ if(!off && !document.hidden && navigator.onLine && !fresh(mark)){ clearInterval(timer); offs.splice(0).forEach(f=>f()); full(); } }, 60e3);
+    offs.push(col.where('createdAt', '>=', mark.cut).onSnapshot({includeMetadataChanges: true}, snap=>{
+      if(off) return;
+      const live = !snap.metadata.fromCache;
+      snap.docs.forEach(d=> all.set(d.id, d.data()));
+      snap.docChanges().forEach(ch=>{ if(ch.type === 'removed') all.delete(ch.doc.id); });
+      if(live){ ready = true; const has = new Set(snap.docs.map(d=> d.id)); all.forEach((o, id)=>{ if(o.createdAt >= mark.cut && !has.has(id)) all.delete(id); }); }   // supprimées sur un autre téléphone
+      emit(!live, snap.docChanges());
+    }, ()=> warnStorage()));
+    offs.push(col.where('zr.updatedAt', '>', new Date(mark.at - 3600e3).toISOString()).onSnapshot(snap=>{
+      if(off) return;
+      let n = 0;
+      snap.docs.forEach(d=>{ const o = d.data(); if(o.createdAt >= mark.cut) return; all.set(d.id, o); n++; });   // les récentes viennent de l'écoute ci-dessus
+      if(n) emit(!ready, []);
+    }, ()=> warnStorage()));
+  }).catch(()=>{ if(!off) full(); });
+}
+// anciennes commandes : l'écriture de ce téléphone est reprise depuis la copie locale (aucune lecture Firebase)
+try{
+  const proto = firebase.firestore.DocumentReference.prototype;
+  ['set', 'update', 'delete'].forEach(k=>{
+    const orig = proto[k];
+    proto[k] = function(){
+      const p = orig.apply(this, arguments);
+      if(ordTouch && /^orders\/[^/]+$/.test(this.path || '')){
+        const id = this.id;
+        if(k === 'delete') ordTouch(id, null);
+        else this.get({source: 'cache'}).then(d=>{ if(ordTouch && d.exists) ordTouch(id, d.data()); }).catch(()=>{});
+      }
+      return p;
+    };
+  });
+}catch(e){}
+function ordersArrived(list, fromCache, changes){
+  orders = list;
+  if(!fromCache){ ordersSynced = true; ordersSyncWaiters.splice(0).forEach(f=>f()); }
+  if(fromCache){
+    // affichage immédiat depuis la copie du téléphone (pas d'alerte ni d'envoi ZR)
+  } else if(ordersListenerInitialized){
+    changes.forEach(change=>{
+      if(change.type === 'added'){
+        const o = change.doc.data();
+        if(currentUser && o.createdBy && o.createdBy !== currentUser.name){
+          notifyNewOrder(o);
         }
-      });
-    } else {
-      ordersListenerInitialized = true;
-    }
-    if(document.getElementById('view-commandes').classList.contains('active') &&
-       document.getElementById('ordersHome').style.display !== 'none'){
-      renderOrdersHistory();
-    }
-    if(typeof renderDashboard === 'function') renderDashboard();
-    if(window.zrOnOrders && !fromCache) window.zrOnOrders();
-  }, ()=> warnStorage());
+      }
+    });
+  } else {
+    ordersListenerInitialized = true;
+  }
+  if(document.getElementById('view-commandes').classList.contains('active') &&
+     document.getElementById('ordersHome').style.display !== 'none'){
+    renderOrdersHistory();
+  }
+  if(typeof renderDashboard === 'function') renderDashboard();
+  if(window.zrOnOrders && !fromCache) window.zrOnOrders();
 }
 let ordersSynced = false;
 const ordersSyncWaiters = [];

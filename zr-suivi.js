@@ -138,7 +138,7 @@
     const last = P.reduce((m, o) => Math.max(m, Date.parse(o.zr.updatedAt || 0) || 0), 0);
     const y = window.scrollY;
     root.innerHTML = `
-      <div class="zs-top"><div class="zs-sub">${P.filter(o => !final(o)).length} colis en cours${last ? ' · mis à jour ' + new Date(last).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'}) : ''}</div>
+      <div class="zs-top"><div class="zs-sub">${P.filter(o => !final(o)).length} colis en cours${last ? ' · dernier changement ' + new Date(last).toLocaleString('fr-FR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : ''}</div>
         <button class="zs-refresh" id="zs-refresh" onclick="zsRefresh()">🔄 Actualiser</button></div>
       ${block('d', 'Livraison à domicile', '🚚', dom, ROWS)}
       ${block('s', 'Stop desk', '🏪', sd, ROWS_SD)}
