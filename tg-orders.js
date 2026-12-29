@@ -141,7 +141,7 @@
       const tools = `${i < l.length - 1 ? `<button type="button" data-a="join" data-i="${i}">🔗 Fusionner</button>` : ''}<button type="button" data-a="del" data-i="${i}" aria-label="Ignorer">🗑️</button>`;
       if(!d){
         const bad = failed.has(gid(g)) && preparing !== gid(g);
-        return `<div class="tg-card part"><div class="tg-n">${bad ? '⚠️ Préparation impossible' : '⏳ Préparation…'}</div><div class="tg-s">${g.photos.length} photo${g.photos.length > 1 ? 's' : ''} · ${from}</div>${bad ? '<div class="tg-w">Nouvel essai dans une minute</div>' : ''}<div class="tg-b"><button type="button" class="tg-go alt" data-a="open" data-i="${i}">Ouvrir à la main</button>${tools}</div></div>`;
+        return `<div class="tg-card part"><div class="tg-n">${bad ? '⚠️ Préparation impossible' : !products.length && drafts_.has(gid(g)) ? '⏳ Chargement du stock…' : '⏳ Préparation…'}</div><div class="tg-s">${g.photos.length} photo${g.photos.length > 1 ? 's' : ''} · ${from}</div>${bad ? '<div class="tg-w">Nouvel essai dans une minute</div>' : ''}<div class="tg-b"><button type="button" class="tg-go alt" data-a="open" data-i="${i}">Ouvrir à la main</button>${tools}</div></div>`;
       }
       const v = review(g, d), f = d.info, ok = !v.miss.length; if(ok) ready++;
       const items = [...v.items].map(([k, q]) => { const x = cartLineInfo(k) || {name: '?', price: 0, img: ''}, no = v.rup.get(k); return `<div class="tg-it${no ? ' no' : ''}">${no ? '<em>' + no + '</em>' : ''}<img src="${esc(x.img)}" alt=""><b>${esc(x.name)}</b>${q > 1 ? '<i>×' + q + '</i>' : ''}<small>${Number(x.price).toFixed(0)} DA</small></div>`; }).join('');

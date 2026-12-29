@@ -18,7 +18,8 @@
    ===================================================================== */
 
 import decodeJpeg from './jpeg.js';
-import {scan as scanPhoto} from './photo-scan.js';
+import {readPhoto, orderRows, shrink} from './photo-scan.js';
+import {makeReader, ocrClean, group as tgGroup, textOf, orderSig, phones as tgPhones} from './order-read.js';
 
 const ZR = 'https://api.zrexpress.app/api/v1';
 const FS_PROJECT = 'aa-inventaire';
@@ -1217,7 +1218,7 @@ async function tgWebhook(req, env, ctx){
   if(m.from && m.from.is_bot) return json({ok: true});
   if(/^\//.test(text)) return json({ok: true});
   const path = `tgMsgs/${chat.replace('-', 'g')}_${String(m.message_id).padStart(10, '0')}`;
-  if(up.edited_message){ await fsPatch(path, {text}, true); return json({ok: true}); }
+  if(up.edited_message){ await fsPatch(path, {text}, true); ctx.waitUntil(scanCall(env, '/edit', {mid: m.message_id, text}).catch(() => {})); return json({ok: true}); }
   let photo = null;
   if(Array.isArray(m.photo) && m.photo.length){
     const l = m.photo.slice().sort((a, b) => a.width - b.width), th = l.find(x => x.width >= 200) || l[0], b = l[l.length - 1];
@@ -1228,7 +1229,7 @@ async function tgWebhook(req, env, ctx){
   // une erreur ici renvoie 500 : Telegram renvoie le message plus tard, aucune commande perdue
   const fresh = await fsPatch(path, {id: path.split('/')[1], chat, mid: m.message_id, at: new Date(m.date * 1000).toISOString(), from: String((m.from && m.from.first_name) || ''),
     text, photo, status: 'new'}, false);
-  if(fresh) ctx.waitUntil(scanCall(env, '/add', {mid: m.message_id, chat, file: photo ? photo.big : '', text}).catch(() => {}));   // ⛔ rupture ? lue par le relais, app fermée
+  if(fresh) ctx.waitUntil(scanCall(env, '/add', {mid: m.message_id, chat, iso: new Date(m.date * 1000).toISOString(), file: photo ? photo.big : '', text}).catch(() => {}));   // ⛔ rupture ? lue par le relais, app fermée
   // emoji seul = fin d'une commande. Si ses infos sont sur une capture (pas de numéro écrit), on prévient ici.
   if(fresh && !photo && !/[\p{L}\p{N}]/u.test(text.replace(/[\u20E3\uFE0F]/g, '')) && /\p{Extended_Pictographic}/u.test(text)) ctx.waitUntil((async () => {
     const prev = await fsGetDoc(`tgMsgs/${chat.replace('-', 'g')}_${String(m.message_id - 1).padStart(10, '0')}`);
@@ -1255,6 +1256,24 @@ async function tgFile(req, env){
   return new Response(g.body, {headers: {...CORS, 'Content-Type': /png$/i.test(f.file_path) ? 'image/png' : /webp$/i.test(f.file_path) ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400'}});
 }
 
+/* 📸 texte de la cliente sur une capture (page /ocr et commandes préparées par le relais) */
+async function aiOcr(env, img){
+  const prompt = `C'est une capture d'écran d'une conversation (Messenger, WhatsApp, Instagram…) entre une boutique et une cliente algérienne.
+Recopie EXACTEMENT, ligne par ligne, le texte écrit par la cliente qui sert à la commande : nom, prénom, téléphone, wilaya, commune, adresse, bureau / stop desk.
+Les messages de la cliente sont en général à GAUCHE (bulles grises) ; ceux de la boutique à DROITE (bulles colorées) : ignore ceux de la boutique, l'heure, les réactions, les boutons et la barre du haut.
+Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige pas les chiffres. Réponds UNIQUEMENT avec ce texte.`;
+  const models = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/google/gemma-3-12b-it'];
+  let text = '', err = '';
+  for(const m of models){
+    try{
+      const r = await env.AI.run(m, {messages: [{role: 'user', content: [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: img}}]}], max_tokens: 700, temperature: 0});
+      const raw = typeof r === 'string' ? r : (r && (r.response || r.result || '')) || '';
+      text = (typeof raw === 'string' ? raw : JSON.stringify(raw)).replace(/^```[a-z]*\n?|```$/g, '').trim();
+      if(text.length >= 5) return {text, model: m, err: ''};
+    }catch(e){ err = String(e && e.message || e).slice(0, 200); }
+  }
+  return {text: '', err};
+}
 /* 🤖 lecture d'un message de cliente par l'IA Cloudflare (page /parse et nom dans l'alerte rupture) */
 async function aiRead(env, text, hintW, hintC){
   const sys = `Tu lis un message de cliente algérienne (arabe, darija, français, arabizi) pour une commande livrée par ZR Express.
@@ -1297,34 +1316,39 @@ async function clientName(env, texts){
   const l = lines.find(l => !/\d/.test(l) && l.length <= 40 && /\p{L}{2}/u.test(l) && !NOT_NAME.test(nameNorm(l)) && !WILAYAS.some(w => nameNorm(w) === nameNorm(l)));
   return {name: neat(l), by: l ? 'ligne' : ''};
 }
-/* ⛔ Rupture dans une commande du groupe, SANS ouvrir l'app.
-   Durable Object « PhotoScan » : chaque photo du groupe est comparée ici aux empreintes du stock (tgPrints, envoyées par l'app
-   une fois par photo) ; modèle reconnu à coup sûr ET stock à 0 → notification sur les téléphones + réponse du bot sous la photo.
-   Pourquoi un objet à part : la lecture d'une photo prend ~0,4 s de calcul (limite d'une page du relais gratuit : 0,01 s ; ici : 30 s),
-   et il traite tout dans l'ordre, donc jamais deux réponses pour le même article. Un doute → rien n'est dit, l'app demandera. */
+/* 📥 Commandes du groupe Telegram préparées SANS ouvrir l'app.
+   Durable Object « PhotoScan » : chaque photo est comparée ici aux empreintes du stock (tgPrints), le texte est lu avec les listes de l'app
+   (meta/tgLists), puis la fiche complète est rangée dans tgDrafts — exactement celle que l'app aurait faite (mêmes fonctions : photo-scan.js
+   et order-read.js sont fabriqués à partir des fichiers de l'app). Rien n'est enregistré ni envoyé à ZR : « Confirmer » reste dans l'app.
+   Un modèle reconnu sans stock → notification sur les téléphones + réponse du bot sous la photo.
+   Pourquoi un objet à part : la lecture d'une photo prend ~0,5 s de calcul (limite d'une page du relais gratuit : 0,01 s ; ici : 30 s),
+   et il traite tout dans l'ordre. En cas de doute ou d'erreur → pas de fiche, l'app la prépare comme avant. */
 const scanOf = env => env.SCAN ? env.SCAN.get(env.SCAN.idFromName('tg')) : null;
 const scanCall = async (env, path, body) => { const s = scanOf(env); if(!s) return {ok: false}; const r = await s.fetch('https://scan' + path, {method: 'POST', body: JSON.stringify(body || {})}); return r.json(); };
-const tgOnly = t => !/[\p{L}\p{N}]/u.test(String(t || '').replace(/[\u20E3\uFE0F]/g, ''));
 export class PhotoScan{
   constructor(ctx, env){
     this.ctx = ctx; this.env = env; this.sql = ctx.storage.sql;
-    this.sql.exec('CREATE TABLE IF NOT EXISTS q(mid INTEGER PRIMARY KEY, chat TEXT, at INTEGER, file TEXT, text TEXT, tries INTEGER DEFAULT 0, done INTEGER DEFAULT 0, res TEXT)');
-    this.sql.exec('CREATE TABLE IF NOT EXISTS said(mid INTEGER, k TEXT, at INTEGER, app INTEGER, PRIMARY KEY(mid, k))');
-    this.sql.exec('CREATE TABLE IF NOT EXISTS prints(id TEXT PRIMARY KEY, sig INTEGER, pid TEXT, code TEXT, base INTEGER, ar REAL, px BLOB)');
-    this.sql.exec('CREATE TABLE IF NOT EXISTS learn(id TEXT PRIMARY KEY, at TEXT, pid TEXT, code TEXT, ar REAL, px BLOB)');
+    const T = q => this.sql.exec(q);
+    T('CREATE TABLE IF NOT EXISTS msg(mid INTEGER PRIMARY KEY, chat TEXT, iso TEXT, at INTEGER, file TEXT, text TEXT, tries INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, res TEXT, dr INTEGER DEFAULT 0)');
+    T('CREATE TABLE IF NOT EXISTS said(mid INTEGER, k TEXT, at INTEGER, app INTEGER, PRIMARY KEY(mid, k))');
+    T('CREATE TABLE IF NOT EXISTS prints(id TEXT PRIMARY KEY, sig INTEGER, pid TEXT, code TEXT, base INTEGER, ar REAL, px BLOB)');
+    T('CREATE TABLE IF NOT EXISTS mem(id TEXT PRIMARY KEY, k TEXT, at TEXT, js TEXT, px BLOB)');      // 🧠 corrections (photos et mots)
+    T('CREATE TABLE IF NOT EXISTS lu(k TEXT PRIMARY KEY, at INTEGER, js TEXT)');                       // textes déjà lus : jamais deux fois la même question à l'IA
+    T('DROP TABLE IF EXISTS q'); T('DROP TABLE IF EXISTS learn');                                      // 1re version
   }
   rows(q, ...a){ return this.sql.exec(q, ...a).toArray(); }
   async fetch(req){
     if(this.env.FCM_SA) FCM_SA = this.env.FCM_SA;
     const path = new URL(req.url).pathname, b = await req.json().catch(() => ({}));
     if(path === '/add'){
-      this.sql.exec('INSERT OR IGNORE INTO q(mid, chat, at, file, text) VALUES(?, ?, ?, ?, ?)', b.mid, b.chat, Date.now(), b.file || '', b.text || '');
+      this.sql.exec('INSERT OR IGNORE INTO msg(mid, chat, iso, at, file, text, seen) VALUES(?, ?, ?, ?, ?, ?, ?)', b.mid, b.chat, b.iso || new Date().toISOString(), Date.now(), b.file || '', b.text || '', b.file ? 0 : 1);
       // on attend 6 s de calme (photos + numéro arrivent à la suite), 25 s au plus
-      const first = this.rows('SELECT MIN(at) AS a FROM q WHERE done = 0')[0].a || Date.now();
-      await this.ctx.storage.setAlarm(Math.min(Date.now() + 6000, first + 25000)); return Response.json({ok: true});
+      const first = this.rows('SELECT MIN(at) AS a FROM msg WHERE dr = 0 AND at > ?', Date.now() - 60000)[0].a || Date.now();
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 500, Math.min(Date.now() + 6000, first + 25000))); return Response.json({ok: true});
     }
+    if(path === '/edit'){ this.sql.exec('UPDATE msg SET text = ?, dr = 0 WHERE mid = ?', b.text || '', b.mid); await this.ctx.storage.setAlarm(Date.now() + 4000); return Response.json({ok: true}); }
     if(path === '/say') return Response.json(await this.say(b.chat, b.mids, b.on, b.items, true, b.who));
-    if(path === '/stat') return Response.json({ok: true, photos: this.rows('SELECT COUNT(*) AS n FROM prints')[0].n, attente: this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0')[0].n, last: (await this.ctx.storage.get('last')) || null});
+    if(path === '/stat') return Response.json({ok: true, photos: this.rows('SELECT COUNT(*) AS n FROM prints')[0].n, listes: !!(await this.ctx.storage.get('listsAt')), attente: this.rows('SELECT COUNT(*) AS n FROM msg WHERE dr = 0')[0].n, last: (await this.ctx.storage.get('last')) || null, fiche: (await this.ctx.storage.get('fiche')) || null});
     return Response.json({ok: false}, {status: 404});
   }
   // dit une seule fois par article et par commande ; réservé AVANT l'envoi (rien d'asynchrone entre la lecture et l'écriture)
@@ -1355,68 +1379,118 @@ export class PhotoScan{
       if(!r.ok) throw new Error('empreintes ' + r.status);
       (await r.json()).filter(x => x.found).forEach(x => { const d = fromFs({mapValue: {fields: x.found.fields || {}}}), px = d.px ? unb64(d.px) : null; if(px && px.length === 6912) this.sql.exec('INSERT OR REPLACE INTO prints(id, sig, pid, code, base, ar, px) VALUES(?, ?, ?, ?, ?, ?, ?)', x.found.name.split('/').pop(), Number(d.s), String(d.pid), String(d.code), d.base ? 1 : 0, Number(d.ar), px); });
     }
-    // 🧠 photos corrigées par l'équipe : seules les nouveautés
-    const from = (await this.ctx.storage.get('learnAt')) || '';
+    // 🧠 corrections de l'équipe : seules les nouveautés (400 par tour, la suite au passage suivant)
+    const from = (await this.ctx.storage.get('memAt')) || '';
     const q = await fetch(`${FS}:runQuery?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({structuredQuery: {from: [{collectionId: 'tgLearn'}], where: {fieldFilter: {field: {fieldPath: 'at'}, op: 'GREATER_THAN', value: {stringValue: from}}}, orderBy: [{field: {fieldPath: 'at'}, direction: 'ASCENDING'}], limit: 400}})});
     if(q.ok){ let last = from;
-      (await q.json()).filter(x => x.document).forEach(x => { const d = fromFs({mapValue: {fields: x.document.fields || {}}}), id = x.document.name.split('/').pop(); if(d.at > last) last = d.at;
-        if(d.k === 'p' && !d.del && d.px) this.sql.exec('INSERT OR REPLACE INTO learn(id, at, pid, code, ar, px) VALUES(?, ?, ?, ?, ?, ?)', id, d.at, String(d.pid), d.ci == null ? '' : String(d.code || '?'), Number(d.ar), unb64(d.px)); else this.sql.exec('DELETE FROM learn WHERE id = ?', id); });
-      if(last !== from) await this.ctx.storage.put('learnAt', last); }
+      (await q.json()).filter(x => x.document).forEach(x => { const d = fromFs({mapValue: {fields: x.document.fields || {}}}), id = x.document.name.split('/').pop(), px = d.px ? unb64(d.px) : null; if(d.at > last) last = d.at; delete d.px;
+        if(d.del || (d.k === 'p' && !px)) this.sql.exec('DELETE FROM mem WHERE id = ?', id); else this.sql.exec('INSERT OR REPLACE INTO mem(id, k, at, js, px) VALUES(?, ?, ?, ?, ?)', id, String(d.k), String(d.at), JSON.stringify(d), px); });
+      if(last !== from) await this.ctx.storage.put('memAt', last); }
+    // listes wilayas / communes de l'app : relues toutes les 6 h
+    if(Date.now() - ((await this.ctx.storage.get('listsAt')) || 0) > 6 * 36e5){ const l = await fsGetDoc('meta/tgLists').catch(() => null); if(l && l.j){ this.sql.exec("INSERT OR REPLACE INTO lu(k, at, js) VALUES('listes', ?, ?)", 9e15, l.j); await this.ctx.storage.put('listsAt', Date.now()); } }
     let items = {}; try{ items = JSON.parse((light && light.data) || '{}').items || {}; }catch(e){}
     return items;
   }
   async alarm(){
     if(this.env.FCM_SA) FCM_SA = this.env.FCM_SA;
-    const wait = this.rows("SELECT * FROM q WHERE done = 0 AND file <> '' ORDER BY mid LIMIT 8");
+    if(!this.rows('SELECT 1 AS x FROM msg WHERE dr = 0 LIMIT 1').length) return;
+    const items = await this.refresh();
+    // article ↔ clé de l'app (« id » ou « id::color::n »), comme dans stockLight : pièce 0 = photo de vitrine (une vraie couleur, son propre stock), pièce n = couleur n
+    const at = (pid, code, base) => { const p = items[pid]; if(!p) return null; const n = base ? 0 : p.pieces.findIndex((x, i) => i && x.k === code); if(n < 0) return null; return {key: n ? pid + '::color::' + (n - 1) : pid, name: p.n + (n ? '#' + n : ''), q: Number(p.pieces[n].q) || 0}; };
+    const info = new Map(), stock = new Map(), byG = new Map();
+    this.rows('SELECT pid, code, base, sig, ar, px FROM prints').forEach(r => { const a = at(r.pid, r.code, r.base); if(a){ a.g = r.sig; info.set(a.key, a); stock.set(a.key, {px: new Uint8Array(r.px), ar: r.ar}); if(!r.base) byG.set(r.pid + '|' + r.sig, a.key); } });
+    const wait = this.rows('SELECT * FROM msg WHERE seen = 0 ORDER BY mid LIMIT 6');
     if(wait.length){
-      const items = await this.refresh();
-      // article ↔ clé de l'app (« id » ou « id::color::n »), comme dans stockLight : pièce 0 = article, pièce n = couleur n
-      const at = (pid, code, base) => { const p = items[pid]; if(!p) return null; const n = base ? 0 : p.pieces.findIndex((x, i) => i && x.k === code); if(n < 0) return null; return {key: n ? pid + '::color::' + (n - 1) : pid, name: p.n + (n ? '#' + n : ''), q: p.pieces[n].q}; };   // la photo de vitrine (pièce 0) est une vraie couleur, avec son propre stock
-      const info = new Map(), stock = new Map();
-      this.rows('SELECT pid, code, base, ar, px FROM prints').forEach(r => { const a = at(r.pid, r.code, r.base); if(a){ info.set(a.key, a); stock.set(a.key, {px: new Uint8Array(r.px), ar: r.ar}); } });
-      const learned = this.rows('SELECT pid, code, ar, px FROM learn ORDER BY at DESC LIMIT 400').map(r => { const a = at(r.pid, r.code, !r.code); return a && {key: a.key, px: new Uint8Array(r.px), ar: r.ar}; }).filter(Boolean);
+      const learned = this.rows("SELECT id, js, px FROM mem WHERE k = 'p' ORDER BY at DESC LIMIT 400").map(r => { const e = JSON.parse(r.js), a = e.ci == null ? at(String(e.pid), '', true) : (e.code ? at(String(e.pid), String(e.code), false) : null); return {id: r.id, key: a ? a.key : (e.ci != null && byG.get(e.pid + '|' + e.g)) || '', px: new Uint8Array(r.px), ar: Number(e.ar)}; });
       for(const m of wait){
-        let res = [], err = '';
+        let res = null, err = '';
         try{
-          if(stock.size){
-            const f = await tg(this.env, 'getFile', {file_id: m.file}), g = await rawFetch(`https://api.telegram.org/file/bot${String(this.env.TELEGRAM_BOT_TOKEN).trim()}/${f.file_path}`);
-            if(!g.ok) throw new Error('photo ' + g.status);
-            const u = new Uint8Array(await g.arrayBuffer());
-            if(u[0] === 0xFF && u[1] === 0xD8) res = scanPhoto(decodeJpeg(u, {useTArray: true, maxMemoryUsageInMB: 90, maxResolutionInMP: 12}), stock, learned);
-          }
+          if(!stock.size) throw new Error('empreintes absentes');
+          const f = await tg(this.env, 'getFile', {file_id: m.file}), g = await rawFetch(`https://api.telegram.org/file/bot${String(this.env.TELEGRAM_BOT_TOKEN).trim()}/${f.file_path}`);
+          if(!g.ok) throw new Error('photo ' + g.status);
+          const u = new Uint8Array(await g.arrayBuffer());
+          if(u[0] !== 0xFF || u[1] !== 0xD8) throw new Error('format');
+          res = readPhoto(decodeJpeg(u, {useTArray: true, maxMemoryUsageInMB: 90, maxResolutionInMP: 12}), stock, learned);
+          res.parts.forEach(p => { p.px = b64(p.px); });
         }catch(e){ err = String(e && e.message || e).slice(0, 120); }
-        const again = err && m.tries < 2, sure = res.filter(x => x.sure).map(x => info.get(x.key)).filter(Boolean);
-        this.sql.exec('UPDATE q SET tries = tries + 1, done = ?, res = ? WHERE mid = ?', again ? 0 : 1, JSON.stringify(sure.filter(a => !(a.q > 0)).map(a => ({k: a.key, name: a.name, st: 0}))), m.mid);
-        await this.ctx.storage.put('last', {at: new Date().toISOString(), vues: res.length, sures: sure.length, rupture: sure.filter(a => !(a.q > 0)).length, modeles: sure.slice(0, 8).map(a => a.name + ' : ' + a.q), err});
+        this.sql.exec('UPDATE msg SET tries = tries + 1, seen = ?, res = ? WHERE mid = ?', err && m.tries < 2 && err !== 'format' ? 0 : 1, res ? JSON.stringify(res) : null, m.mid);
+        const sure = res ? orderRows([this.photo(res)]).rows.filter(r => r.key).map(r => info.get(r.key)).filter(Boolean) : [];
+        await this.ctx.storage.put('last', {at: new Date().toISOString(), vues: res ? res.parts.length : 0, sures: sure.length, rupture: sure.filter(a => !(a.q > 0)).length, modeles: sure.slice(0, 8).map(a => a.name + ' : ' + a.q), err});
       }
+      if(this.rows('SELECT 1 AS x FROM msg WHERE seen = 0 LIMIT 1').length){ await this.ctx.storage.setAlarm(Date.now() + 1500); return; }
     }
-    if(this.rows("SELECT 1 AS x FROM q WHERE done = 0 AND file <> '' LIMIT 1").length){ await this.ctx.storage.setAlarm(Date.now() + (wait.length ? 1500 : 100)); return; }
-    // tout est lu : une réponse sous chaque photo concernée, puis UNE notification par commande, avec le nom et le numéro de la cliente.
-    // Les messages des 15 dernières minutes servent de contexte (numéro envoyé avant ou un peu après les photos), découpés comme dans l'app.
-    const all = this.rows('SELECT mid, chat, file, text, res, done, at FROM q WHERE done < 2 OR at > ? ORDER BY mid', Date.now() - 9e5), runs = []; let run = null;
-    const tels = t => [...new Set((String(t || '').match(new RegExp(TG_PHONE.source, 'g')) || []).map(x => x.replace(/\D/g, '').slice(-9)))];
-    for(const m of all){
-      if(!m.file && tgOnly(m.text)){ run = null; continue; }
-      const t = tels(m.text), last = run && run.l[run.l.length - 1];
-      if(run && ((t.length && run.tel.length && t.some(x => !run.tel.includes(x))) || (m.file && run.photo && run.tel.length && !last.file))) run = null;
-      if(!run) runs.push(run = {l: [], tel: [], photo: false});
-      run.l.push(m); t.forEach(x => run.tel.includes(x) || run.tel.push(x)); if(m.file) run.photo = true;
-    }
-    // photos en rupture mais numéro pas encore écrit : on lui laisse 25 s (la dernière commande seulement)
-    const end = runs[runs.length - 1], rup = m => m.done < 2 && m.res && m.res !== '[]';
-    if(end && run === end && !end.tel.length && end.l.some(rup) && Date.now() - end.l[end.l.length - 1].at < 25000){ await this.ctx.storage.setAlarm(Date.now() + 6000); return; }
-    const top = all.length ? all[all.length - 1].mid : 0;
-    this.sql.exec('UPDATE q SET done = 2 WHERE mid <= ? AND (done = 1 OR file = \'\')', top);
-    for(const run of runs){
-      const out = [];
-      for(const m of run.l){ if(!rup(m)) continue; const l = [...new Map(JSON.parse(m.res).map(x => [x.k, x])).values()], s = await this.say(m.chat, [m.mid], m.mid, l, false); (s.fresh || []).forEach(x => out.push({...x, mid: m.mid})); }
-      if(!out.length) continue;
-      const txt = run.l.map(m => m.text).filter(Boolean), c = await clientName(this.env, txt.filter(t => tels(t).length).concat(txt.filter(t => !tels(t).length))).catch(() => ({name: '', by: ''}));
-      await this.notify(out[0].mid, out, [c.name, run.tel[0] ? '0' + run.tel[0] : ''].filter(Boolean).join(' · '));
-      await this.ctx.storage.put('last', {...((await this.ctx.storage.get('last')) || {}), nom: c.by || 'absent'});   // comment le nom a été trouvé (jamais le nom : page publique)
-    }
-    const old = Date.now() - 3 * 864e5; this.sql.exec('DELETE FROM q WHERE at < ?', old); this.sql.exec('DELETE FROM said WHERE at < ?', old);
+    await this.prepare(info);
+    const old = Date.now() - 3 * 864e5; for(const t of ['msg', 'said', 'lu']) this.sql.exec('DELETE FROM ' + t + ' WHERE at < ?', old);
   }
+  photo(r){ return {...r, parts: r.parts.map(p => ({...p, px: unb64(p.px)}))}; }
+  // toutes les photos sont lues : commandes découpées comme dans l'app, puis pour chacune la fiche, et l'alerte si un article manque
+  async prepare(info){
+    const base = FS.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, ''), idOf = m => m.chat.replace('-', 'g') + '_' + String(m.mid).padStart(10, '0');
+    const rows = this.rows('SELECT mid, chat, iso, at, file, text, dr FROM msg WHERE at > ? ORDER BY mid DESC LIMIT 40', Date.now() - 864e5).reverse(); if(!rows.length) return;
+    // état réel des messages (déjà confirmés, ignorés, fusionnés…) : il change le découpage
+    const st = new Map(), r = await fetch(`${FS}:batchGet?key=${FS_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({documents: rows.map(m => base + '/tgMsgs/' + idOf(m)), mask: {fieldPaths: ['status', 'savingAt', 'join', 'text']}})});
+    if(!r.ok) throw new Error('messages ' + r.status);
+    (await r.json()).filter(x => x.found).forEach(x => st.set(x.found.name.split('/').pop(), fromFs({mapValue: {fields: x.found.fields || {}}})));
+    const all = rows.map(m => { const id = idOf(m), s = st.get(id) || {status: 'ignored'}; return {id, chat: m.chat, mid: m.mid, at: m.iso, got: m.at, dr: m.dr, photo: m.file ? {} : null, text: s.text === undefined ? m.text : s.text, status: s.status, savingAt: s.savingAt, join: !!s.join}; });
+    const groups = tgGroup(all).filter(g => !g.sep), inLive = new Set(groups.flatMap(g => g.msgs.map(m => m.mid)));
+    const fin = l => l.forEach(m => this.sql.exec('UPDATE msg SET dr = 1 WHERE mid = ?', m.mid));
+    fin(all.filter(m => !m.dr && !inLive.has(m.mid)));
+    let later = 0, n = 0;
+    for(const g of groups){
+      if(!g.msgs.some(m => !m.dr)) continue;
+      // numéro pas encore écrit : on lui laisse 25 s
+      if(!g.phones.length && !g.closed && Date.now() - g.msgs[g.msgs.length - 1].got < 25000){ later = 25500 - (Date.now() - g.msgs[g.msgs.length - 1].got); continue; }
+      if(++n > 4){ later = later || 1500; break; }                                                                  // le reste au prochain passage
+      await this.one(g, info).catch(e => this.ctx.storage.put('fiche', {at: new Date().toISOString(), err: String(e && e.message || e).slice(0, 160)}));
+      fin(g.msgs);
+    }
+    if(later) await this.ctx.storage.setAlarm(Date.now() + later);
+  }
+  async one(g, info){
+    const mids = g.msgs.map(m => m.mid), ph = g.photos.map(m => { const x = this.rows('SELECT res FROM msg WHERE mid = ?', m.mid)[0]; return x && x.res ? this.photo(JSON.parse(x.res)) : null; });
+    const whole = ph.every(Boolean), a = orderRows(ph.slice(0, 20).map(x => x || {parts: []}));
+    // texte : les messages, ou la capture s'il n'y a pas de numéro écrit
+    let shotText = '', ocrFail = false, shot = '';
+    if(!g.phones.length && a.texts.length){
+      const seen = new Set(), l = []; let bad = false;
+      for(const img of a.texts.slice(0, 5)){ const t = await this.cached('ocr' + this.hash(img), async () => (await aiOcr(this.env, img)).text || null); if(!t){ bad = true; continue; } ocrClean(t).split('\n').forEach(x => { const k = x.replace(/\s+/g, ' '); if(k && !seen.has(k)){ seen.add(k); l.push(x); } }); }
+      shotText = l.join('\n'); ocrFail = !shotText && bad; if(shotText) shot = shrink(a.texts[a.texts.length - 1], 560, 60);
+    }
+    const text = g.phones.length ? textOf(g) : [shotText, textOf(g)].filter(Boolean).join('\n'), lists = this.rows("SELECT js FROM lu WHERE k = 'listes'")[0];
+    let i = null, why = '';
+    if(!whole) why = 'photo non lue'; else if(!lists) why = 'listes absentes'; else if(ocrFail) why = 'capture illisible';
+    else if(!text.trim()) i = {doubt: []};
+    else{
+      const L = (await fsGetDoc('meta/parseLearn').catch(() => null)) || {}, words = this.rows("SELECT js FROM mem WHERE k <> 'p'").map(x => JSON.parse(x.js));
+      const R = makeReader({...JSON.parse(lists.js), LEARN: L, words, ai: b => this.cached('ai' + this.hash(JSON.stringify(b)), async () => Promise.race([aiRead(this.env, String(b.text || '').slice(0, 2000), String(b.wilaya || '').slice(0, 60), Array.isArray(b.communes) ? b.communes.slice(0, 160).map(x => String(x).slice(0, 60)).join(' | ') : '').then(x => x.out), new Promise(z => setTimeout(() => z(null), 25000))]))});
+      i = await R.parse(text);
+    }
+    const lines = a.rows.map(r => ({...r, cands: r.cands.filter(k => info.has(k)).map(k => ({key: k, g: info.get(k).g}))})).map(r => r.key && !info.has(r.key) ? {...r, key: '', s: r.cands.length ? 'ask' : 'none'} : r);
+    // 1) la fiche (jamais par-dessus une fiche identique : elle a peut-être déjà été complétée dans l'app)
+    let wrote = 0;
+    if(!why) try{
+      const id = g.msgs[0].id, sg = orderSig(g), url = `${FS}/tgDrafts/${id}`, o = await fetch(`${url}?key=${FS_KEY}`), old = o.ok ? await o.json() : null;
+      if(!o.ok && o.status !== 404) throw new Error('fiche ' + o.status);
+      if(!old || fromFs({mapValue: {fields: old.fields || {}}}).sig !== sg){
+        const d = {id, sig: sg, at: new Date().toISOString(), by: 'relais', rows: lines.map(({f, ...r}) => r), info: i, text, ocr: !g.phones.length && !!shotText, shot, hidden: a.hidden,
+          note: (g.phones.length ? g.texts.filter(t => !tgPhones(t).length).join(' · ') : textOf(g)).slice(0, 300)};
+        const w = await fetch(`${url}?key=${FS_KEY}&currentDocument.${old ? 'updateTime=' + encodeURIComponent(old.updateTime) : 'exists=false'}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fields: toFs(d).mapValue.fields})});
+        if(w.ok) wrote = 1; else if(![400, 409, 412].includes(w.status)) why = 'écriture ' + w.status;               // l'app vient de l'écrire : on garde la sienne
+      }
+    }catch(e){ why = String(e && e.message || e).slice(0, 120); }   // l'alerte part quand même ; l'app préparera la fiche
+    // 2) articles sans stock
+    const need = new Map(); lines.forEach(r => { if(r.key){ const x = need.get(r.key) || {n: 0}; x.n++; x.mid = g.photos[r.f].mid; need.set(r.key, x); } });
+    const low = [...need].map(([k, x]) => ({k, name: info.get(k).name, st: Math.max(0, info.get(k).q), n: x.n, mid: x.mid})).filter(x => x.st < x.n), out = []; let by = '';
+    for(const mid of [...new Set(low.map(x => x.mid))]){ const s = await this.say(g.msgs[0].chat, mids, mid, low.filter(x => x.mid === mid), false); (s.fresh || []).forEach(x => out.push(x)); }
+    if(out.length){
+      let name = i && i.name || '', tel = i && (i.phone || i.phoneBad) || (g.phones[0] ? '0' + g.phones[0] : ''); by = name ? 'fiche' : '';
+      if(!name && !i){ const c = await clientName({}, [textOf(g)]).catch(() => ({name: '', by: ''})); name = c.name; by = c.by; }
+      await this.notify(out[0].mid, out, [name, tel].filter(Boolean).join(' · '));
+    }
+    await this.ctx.storage.put('fiche', {at: new Date().toISOString(), ecrite: wrote, photos: ph.length, lignes: lines.length, sures: lines.filter(r => r.s === 'sure').length, complete: !!(i && i.name && i.phone && i.wilaya && (i.commune || i.office)), alerte: out.length, nom: by, err: why});   // jamais de donnée de cliente ici (page publique)
+  }
+  hash(t){ let a = 5381, b = 52711; for(let i = 0; i < t.length; i++){ const c = t.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31 + c) | 0; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + t.length; }
+  async cached(k, f){ const o = this.rows('SELECT js FROM lu WHERE k = ?', k)[0]; if(o) return JSON.parse(o.js); const v = await f(); if(v !== null && v !== undefined) this.sql.exec('INSERT OR REPLACE INTO lu(k, at, js) VALUES(?, ?, ?)', k, Date.now(), JSON.stringify(v)); return v; }
 }
 /* l'app (ouverte) a trouvé une rupture que le relais n'a pas vue (modèle choisi à la main, stock vendu entre-temps…).
    Le message est lu avec l'identité du téléphone : ce sont les règles Firestore qui décident. */
@@ -1966,20 +2040,8 @@ export default {
         if(!env.AI) return json({ok: false, error: 'IA non activée'}, 501);
         const img = String(body.image || '');
         if(!/^data:image\/(jpeg|png|webp);base64,/.test(img) || img.length > 4_000_000) return json({ok: false, error: 'image invalide'}, 400);
-        const prompt = `C'est une capture d'écran d'une conversation (Messenger, WhatsApp, Instagram…) entre une boutique et une cliente algérienne.
-Recopie EXACTEMENT, ligne par ligne, le texte écrit par la cliente qui sert à la commande : nom, prénom, téléphone, wilaya, commune, adresse, bureau / stop desk.
-Les messages de la cliente sont en général à GAUCHE (bulles grises) ; ceux de la boutique à DROITE (bulles colorées) : ignore ceux de la boutique, l'heure, les réactions, les boutons et la barre du haut.
-Garde la langue d'origine (arabe, darija, français), ne traduis pas, ne corrige pas les chiffres. Réponds UNIQUEMENT avec ce texte.`;
-        const models = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/google/gemma-3-12b-it'];
-        let text = '', err = '';
-        for(const m of models){
-          try{
-            const r = await env.AI.run(m, {messages: [{role: 'user', content: [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: img}}]}], max_tokens: 700, temperature: 0});
-            const raw = typeof r === 'string' ? r : (r && (r.response || r.result || '')) || '';
-            text = (typeof raw === 'string' ? raw : JSON.stringify(raw)).replace(/^```[a-z]*\n?|```$/g, '').trim();
-            if(text.length >= 5) return json({ok: true, text, model: m});
-          }catch(e){ err = String(e && e.message || e).slice(0, 200); }
-        }
+        const {text, model, err} = await aiOcr(env, img);
+        if(text) return json({ok: true, text, model});
         return json({ok: false, error: err || 'texte introuvable sur la capture'}, 502);
       }
       if(path === '/ready'){   // 📅 date « Prêt à expédier » des colis d'avant (statistiques par jour), 12 par appel

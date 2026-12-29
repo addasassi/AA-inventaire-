@@ -147,7 +147,21 @@
       if(Object.keys(m).length === new Set(list.map(s => s.pr)).size) sent_ = now;
     }catch(e){ console.warn('empreintes', e); }finally{ sending = false; }
   }
-  window.publishPrints = publishPrints;
+  // listes wilayas / communes telles que l'app les utilise : le relais lit les messages avec les mêmes (envoyées seulement si elles changent)
+  let listed = false;
+  async function publishLists(){
+    if(listed || document.hidden || typeof db === 'undefined' || !db || typeof currentUser === 'undefined' || !currentUser || typeof algeriaDataLoaded === 'undefined' || !algeriaDataLoaded || !firebase.auth().currentUser) return;
+    listed = true;
+    try{
+      const j = JSON.stringify({wilayasList, wilayaArList, communesByWilaya, communeArByCode}), n = Object.values(communesByWilaya).reduce((t, l) => t + l.length, 0), h = sig(j) + '|' + j.length;
+      if(n < 1000 || localStorage.getItem('tgLists') === h) return;
+      const ref = db.collection('meta').doc('tgLists'), d = await ref.get(), o = d.exists ? d.data() : null;
+      if(!o || (o.h !== h && n >= o.n)) await ref.set({h, n, j, at: new Date().toISOString()});   // une liste chargée à moitié (réseau) ne remplace jamais la complète
+      localStorage.setItem('tgLists', h);
+    }catch(e){ listed = false; console.warn('listes', e); }
+  }
+  window.publishPrints = publishPrints; window.publishLists = publishLists;
+  setTimeout(publishLists, 15000); setInterval(publishLists, 60000);
   setTimeout(publishPrints, 20000); setInterval(publishPrints, 60000);
   async function match(im, box, list){
     const q = pixels(im, P, P, box), ar = box.w / box.h, have = list.filter(s => thumbs.has(s.key));
