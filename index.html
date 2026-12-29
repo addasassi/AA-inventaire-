@@ -2068,29 +2068,32 @@ function getSavedSession(){
 }
 
 async function boot(){
-  const authUser = await authReady;
-  if(getSavedSession() && fbAuth && !authUser) clearSession();   // 🔐 ancienne session sans jeton : se reconnecter une fois
-  const saved = getSavedSession();
-  // Déjà connecté : on lit les comptes depuis la copie du téléphone (instantané)
-  // et on entre tout de suite ; la vérification avec le serveur se fait ensuite.
-  if(saved && FIREBASE_OK){
-    try{
-      const snap = await withTimeout(db.collection('users').get({source:'cache'}), 1500);
-      const cached = snap.docs.map(d=>d.data());
-      const u = cached.find(x=>x.id===saved.id);
-      if(u){
-        users = cached;
-        currentUser = u;
-        enterApp();
-        withTimeout(loadUsers(), 15000).then(()=>{
-          const fresh = users.find(x=>x.id===saved.id);
-          if(users.length && !fresh){ clearSession(); location.reload(); }   // compte supprimé entre-temps
-          else if(fresh) currentUser = Object.assign(currentUser, fresh);
-        }).catch(()=>{});
-        return;
-      }
-    }catch(e){}
+  let authUser = await authReady;
+  // téléphone lent : la connexion gardée peut mettre plus de 5 s à revenir (avant : l'app déconnectait pour rien)
+  for(let i = 0; i < 20 && !authUser && getSavedSession() && fbAuth; i++){ await new Promise(r=> setTimeout(r, 500)); authUser = fbAuth.currentUser; }
+  // 🔐 le jeton Firebase gardé sur le téléphone fait foi (« Se déconnecter » l'efface) : il donne le compte, le rôle et le nom.
+  // Une liste des comptes absente (limite Firebase, coupure, copie vidée) ne déconnecte donc plus personne.
+  if(authUser && FIREBASE_OK){
+    let me = null;
+    try{ const c = (await withTimeout(authUser.getIdTokenResult(), 8000)).claims; if(c.role === 'admin' || c.role === 'worker') me = {id: authUser.uid, role: c.role, name: c.name || ''}; }catch(e){}
+    let cached = [];
+    try{ cached = (await withTimeout(db.collection('users').get({source:'cache'}), 1500)).docs.map(d=>d.data()); }catch(e){}
+    const u = cached.find(x=>x.id===authUser.uid) || me;
+    if(u){
+      users = cached;
+      currentUser = u;
+      saveSession(u);
+      enterApp();
+      db.collection('users').get({source:'server'}).then(sn=>{
+        const list = sn.docs.map(d=>d.data()), fresh = list.find(x=>x.id===u.id);
+        if(!currentUser || currentUser.id !== u.id || !list.length) return;
+        if(!fresh){ clearSession(); fbAuth.signOut().catch(()=>{}).then(()=> location.reload()); return; }   // compte supprimé entre-temps
+        users = list; Object.assign(currentUser, fresh);
+      }).catch(()=>{});
+      return;
+    }
   }
+  const saved = authUser || !fbAuth ? getSavedSession() : null;
   try{
     await withTimeout(loadUsers(), 5000);
   }catch(e){ users = users || []; }

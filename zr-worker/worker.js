@@ -909,10 +909,21 @@ async function deferredPush(force){
 
 /* ---------- 🔐 Connexion : vérifiée ICI (pas dans le téléphone), puis jeton Firebase signé ---------- */
 const authFails = new Map();   // ip → {n, until}
+let ENV = null, usersKept = '';
+const authDown = e => json({ok: false, error: / 429/.test(String(e && e.message)) ? 'Limite Firebase du jour atteinte — connexion possible après ' + new Date(Date.parse(quotaReset()) + 36e5).toISOString().slice(11, 16) : 'Base de données injoignable — réessayez dans une minute'}, 503);
 async function authUsers(){
-  const r = await fetch(`${FS}/users?pageSize=200&key=${FS_KEY}`);
-  if(!r.ok) throw new Error('users ' + r.status);
-  return ((await r.json()).documents || []).map(d => ({...fromFs({mapValue: {fields: d.fields || {}}}), _doc: d.name.split('/').pop()}));
+  const r = await fetch(`${FS}/users?pageSize=200&key=${FS_KEY}`).catch(() => null);
+  if(r && r.ok){
+    const l = ((await r.json()).documents || []).map(d => ({...fromFs({mapValue: {fields: d.fields || {}}}), _doc: d.name.split('/').pop()}));
+    // copie de secours dans le relais (empreintes seulement, jamais un mot de passe lisible)
+    const safe = x => String(x || '').startsWith('pbkdf2$') ? x : '', j = JSON.stringify(l.map(u => ({...u, password: safe(u.password), pin: safe(u.pin)})));
+    if(l.length && ENV && j !== usersKept) await scanCall(ENV, '/users/put', {j}).then(x => { if(x.ok) usersKept = j; }).catch(() => {});
+    return l;
+  }
+  // limite Firebase ou coupure : la copie permet quand même de se connecter
+  const c = ENV ? await scanCall(ENV, '/users/get').catch(() => null) : null;
+  if(c && c.j) return JSON.parse(c.j);
+  throw new Error('users ' + (r ? r.status : 'réseau'));
 }
 const obfOld = s => btoa(unescape(encodeURIComponent(s)));
 const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -1365,6 +1376,8 @@ export class PhotoScan{
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 500, Math.min(Date.now() + 6000, first + 25000))); return Response.json({ok: true});
     }
     if(path === '/edit'){ this.sql.exec('UPDATE msg SET text = ?, dr = 0 WHERE mid = ?', b.text || '', b.mid); await this.ctx.storage.setAlarm(Date.now() + 4000); return Response.json({ok: true}); }
+    if(path === '/users/put'){ await this.ctx.storage.put('users', String(b.j || '')); return Response.json({ok: true}); }   // appelé seulement par authUsers
+    if(path === '/users/get') return Response.json({ok: true, j: (await this.ctx.storage.get('users')) || ''});
     if(path === '/zrl/next') return Response.json(await this.zrNext(!!b.turn));
     if(path === '/zrl/done'){ (b.done || []).forEach(d => this.zrDone(d)); return Response.json({ok: true}); }
     // un message attend encore (limite Firebase, coupure…) et plus aucun réveil prévu : on relance la préparation
@@ -1944,6 +1957,7 @@ async function wooOrder(req, ctx){
 
 export default {
   async fetch(req, env, ctx){
+    ENV = env;
     if(env.FCM_SA) FCM_SA = env.FCM_SA;
     if(req.method === 'OPTIONS') return new Response(null, {headers: CORS});
     const path = new URL(req.url).pathname.replace(/\/+$/, '') || '/';
@@ -1967,10 +1981,10 @@ export default {
       return json({ok: true});
     }
     if(path === '/auth/people'){   // écran de connexion : noms des employés (sans code)
-      const all = await authUsers();
+      let all; try{ all = await authUsers(); }catch(e){ return authDown(e); }
       return json({ok: true, people: all.filter(u => u.role === 'worker').map(u => ({id: u.id, name: u.name})), hasAdmin: all.some(u => u.role === 'admin')});
     }
-    if(path === '/auth/login' && req.method === 'POST'){ return authLogin(req); }
+    if(path === '/auth/login' && req.method === 'POST'){ try{ return await authLogin(req); }catch(e){ return authDown(e); } }
     if(path === '/auth/github' && req.method === 'POST'){ return authGithub(req); }
     if(path === '/woo/order' && req.method === 'POST') return wooOrder(req, ctx);
     if((path === '/woo/state' || path === '/woo/push') && req.method === 'POST'){
@@ -2274,6 +2288,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx){
+    ENV = env;
     if(env.FCM_SA) FCM_SA = env.FCM_SA;
     // chaque minute : notifications push ; toutes les 10 minutes : suivi ZR (comme avant)
     const st = new Date(event.scheduledTime || Date.now());
@@ -2296,6 +2311,7 @@ export default {
       if(env.ZR_API_KEY) await step('zr', async () => { const t = await tenantOf(env); if(!t) return 'pas de tenant ' + tenantDiag; cronStat = {}; await cron(env, zrTurn, summary ? 12 : Math.max(subreq + 10, 26)); return {nrp: pushNrp.length, ...cronStat}; });
       await step('push', async () => { const n = pushNrp.length; await pushTick(); return {nrp: n, fcm: fcmLast}; });
       if(zrTurn) await step('telegram', () => scanCall(env, '/wake'));   // commandes restées en attente : préparées sans ouvrir l'app
+      if(st.getUTCMinutes() === 10) await step('comptes', async () => (await authUsers()).length);   // copie de secours des comptes, une fois par heure
       if(zrTurn) await step('annulations', () => wooPushLate());
       if(zrTurn) await step('site', async () => (await wooCall('/stock')).status);   // réveille aussi les tâches du site (pas besoin de visiteurs)
       // 23:59 en Algérie = 22:59 UTC
