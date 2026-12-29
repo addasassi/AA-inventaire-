@@ -1250,6 +1250,29 @@ async function tgFile(req, env){
   return new Response(g.body, {headers: {...CORS, 'Content-Type': /png$/i.test(f.file_path) ? 'image/png' : /webp$/i.test(f.file_path) ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400'}});
 }
 
+/* ⛔ l'app a reconnu un article en rupture dans une commande du groupe → le bot répond sous la commande.
+   Lecture ET écriture avec l'identité du téléphone (règles Firestore) ; rupSaid sur le message + condition updateTime :
+   deux téléphones ouverts en même temps ne font qu'une réponse. */
+async function tgRupture(req, env){
+  const b = await req.json().catch(() => ({})), ID = /^[\w-]{5,40}$/;
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 12).map(x => ({k: String((x && x.k) || '').slice(0, 120), name: String((x && x.name) || '').replace(/\s+/g, ' ').slice(0, 80), st: Math.max(0, Number(x && x.st) || 0), q: Math.max(1, Number(x && x.q) || 1)})).filter(x => x.k && x.name);
+  if(!env.TELEGRAM_BOT_TOKEN || !ID.test(b.id || '') || !items.length || typeof b.auth !== 'string' || b.auth.length < 100) return json({ok: false}, 403);
+  const head = {Authorization: 'Bearer ' + b.auth, 'Content-Type': 'application/json'};
+  const r = await realFetch(`${FS}/tgMsgs/${b.id}`, {headers: head});
+  if(!r.ok) return json({ok: false}, r.status === 404 ? 404 : 403);
+  const doc = await r.json(), m = fromFs({mapValue: {fields: doc.fields || {}}}), said = Array.isArray(m.rupSaid) ? m.rupSaid : [];
+  const cfg = (await fsGetDoc('meta/tg')) || {}; if(!m.chat || m.chat !== cfg.chatId || (m.status !== 'new' && m.status !== 'saving')) return json({ok: true, sent: 0});
+  const fresh = items.filter(x => !said.includes(x.k)); if(!fresh.length) return json({ok: true, sent: 0});
+  const save = (list, cond) => realFetch(`${FS}/tgMsgs/${b.id}?updateMask.fieldPaths=rupSaid${cond}`, {method: 'PATCH', headers: head, body: JSON.stringify({fields: toFs({rupSaid: list}).mapValue.fields})});
+  const w = await save(said.concat(fresh.map(x => x.k)).slice(-60), '&currentDocument.updateTime=' + encodeURIComponent(doc.updateTime));
+  if(!w.ok) return json({ok: [400, 409, 412].includes(w.status), sent: 0}, [400, 409, 412].includes(w.status) ? 200 : 502);   // l'autre téléphone vient de le dire
+  const on = ID.test(b.on || '') && String(b.on).startsWith(m.chat.replace('-', 'g') + '_') ? Number(String(b.on).split('_').pop()) : Number(m.mid);
+  const text = '⚠️ ' + (fresh.length > 1 ? 'هذو المودالات rupture، لازم يتبدلو' : 'هذا المودال rupture، لازم يتبدل') + ' :\n' + fresh.map(x => '• ' + x.name + (x.st > 0 ? ' (باقي ' + x.st + ' برك)' : '')).join('\n');
+  try{ await tg(env, 'sendMessage', {chat_id: m.chat, text, reply_parameters: {message_id: on || Number(m.mid), allow_sending_without_reply: true}}); }
+  catch(e){ await save(said, '').catch(() => {}); return json({ok: false}, 502); }
+  return json({ok: true, sent: fresh.length});
+}
+
 /* ---------- HTTP ---------- */
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization'};
@@ -1655,6 +1678,7 @@ export default {
     }
     if(path === '/tg/status') return json(await tgStatus(env));
     if(path === '/tg/webhook'){ try{ return await tgWebhook(req, env, ctx); }catch(e){ return json({ok: false}, 500); } }
+    if(path === '/tg/rupture' && req.method === 'POST'){ try{ return await tgRupture(req, env); }catch(e){ return json({ok: false}, 502); } }
     if(path === '/tg/file' && req.method === 'POST'){ try{ return await tgFile(req, env); }catch(e){ return json({ok: false, error: 'photo indisponible'}, 502); } }
     if(path === '/meta/webhook') return metaWebhook(req, env, ctx);
     if(path === '/meta/status') return json(await metaStatus(env));
