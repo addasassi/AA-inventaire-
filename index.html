@@ -1543,9 +1543,10 @@ try{
   firebase.initializeApp(firebaseConfig);
   db = firebase.firestore();
   // réseaux mobiles lents / instables : Firestore bascule seul sur un mode de connexion plus robuste
-  try{ db.settings({experimentalAutoDetectLongPolling: true, merge: true}); }catch(e){}
+  try{ db.settings({experimentalAutoDetectLongPolling: true, cacheSizeBytes: firebase.firestore.CACHE_SIZE_UNLIMITED, merge: true}); }catch(e){}
   // copie locale des données (téléphone) : l'app s'affiche tout de suite, puis
   // Firebase ne télécharge que ce qui a changé depuis la dernière ouverture
+  // (taille illimitée ci-dessus : les commandes pèsent ~60 Mo avec leurs photos, la limite d'origine était 40 Mo → tout était retéléchargé)
   try{ db.enablePersistence({synchronizeTabs: true}).catch(()=>{}); }catch(e){}
   FIREBASE_OK = true;
 }catch(e){ FIREBASE_OK = false; }
@@ -4885,60 +4886,87 @@ let pickerMode = 'newOrder'; // 'newOrder' | 'editOrder'
 let totalManuallyEdited = false;
 
 let ordersListenerInitialized = false;
-/* Lectures Firebase (limite gratuite : 50 000 par jour) : relire TOUTES les commandes à chaque ouverture coûtait une lecture par commande.
-   Maintenant : relecture complète au plus toutes les 12 h ; entre les deux, l'app part de la copie du téléphone et n'écoute que
-   les commandes des 21 derniers jours + tout colis qui a bougé chez ZR (même ancien). Une copie incomplète → relecture complète. */
-const ORD_FULL_MS = 12*3600e3, ORD_DAYS = 21;
+/* Lectures Firebase (limite gratuite : 50 000 par jour) : relire TOUTES les commandes à chaque ouverture = 1 lecture par commande (et ~60 Mo).
+   L'app part donc de la copie du téléphone et n'écoute que : les commandes des 21 derniers jours, les colis qui ont bougé chez ZR et les
+   retours remis en stock depuis la dernière fois (même anciens). À chaque ouverture, le nombre d'anciennes commandes est comparé au serveur
+   (1 ou 2 lectures) : s'il diffère, ou au bout de 3 jours → relecture complète. */
+const ORD_FULL_MS = 72*3600e3, ORD_DAYS = 21;
 let ordTouch = null;   // une ancienne commande modifiée sur CE téléphone : la liste la reprend tout de suite
 const ordMark = ()=>{ try{ return JSON.parse(localStorage.getItem('ordersFull') || 'null'); }catch(e){ return null; } };
-function ordSaveMark(docs){
-  const cut = new Date(Date.now() - ORD_DAYS*86400e3).toISOString();
-  try{ localStorage.setItem('ordersFull', JSON.stringify({at: Date.now(), cut, n: docs.filter(d=> !(d.data().createdAt >= cut)).length})); }catch(e){}
+const ordSetMark = m =>{ try{ localStorage.setItem('ordersFull', JSON.stringify(m)); }catch(e){} };
+const ordOld = (docs, cut)=> docs.filter(d=> !(d.data().createdAt >= cut)).length;
+// nombre de commandes d'avant « cut » sur le serveur ; null = pas de réponse
+async function ordCount(cut){
+  const ctl = new AbortController(), t = setTimeout(()=> ctl.abort(), 12000);
+  try{
+    const tok = await fbAuth.currentUser.getIdToken();
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents:runAggregationQuery`, {method: 'POST', signal: ctl.signal,
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok},
+      body: JSON.stringify({structuredAggregationQuery: {structuredQuery: {from: [{collectionId: 'orders'}], where: {fieldFilter: {field: {fieldPath: 'createdAt'}, op: 'LESS_THAN', value: {stringValue: cut}}}}, aggregations: [{alias: 'n', count: {}}]}})});
+    const n = r.ok ? Number((await r.json())[0].result.aggregateFields.n.integerValue) : NaN;
+    return Number.isFinite(n) ? n : null;
+  }catch(e){ return null; }finally{ clearTimeout(t); }
 }
 function startOrdersListener(){
   if(!FIREBASE_OK || ordersUnsub) return;
   ordersListenerInitialized = false;
   const col = db.collection('orders');
   let off = false, offs = [], timer = null;
-  ordersUnsub = ()=>{ off = true; ordTouch = null; clearInterval(timer); offs.splice(0).forEach(f=>f()); };
+  const stop = ()=>{ ordTouch = null; clearInterval(timer); offs.splice(0).forEach(f=>f()); };
+  ordersUnsub = ()=>{ off = true; stop(); };
 
   const full = ()=>{
+    stop();
     let last = 0;
-    ordTouch = null;
     offs.push(col.onSnapshot({includeMetadataChanges: true}, snap=>{
       if(off) return;
       const live = !snap.metadata.fromCache;
-      if(live && Date.now() - last > 5*60e3){ last = Date.now(); ordSaveMark(snap.docs); }
+      if(live && Date.now() - last > 5*60e3){
+        last = Date.now(); const cut = new Date(last - ORD_DAYS*86400e3).toISOString();
+        ordSetMark({at: last, cur: last, cut, n: ordOld(snap.docs, cut)});
+      }
       ordersArrived(snap.docs.map(d=>d.data()), !live, snap.docChanges());
     }, ()=> warnStorage()));
   };
 
-  const mark = ordMark(), fresh = m => m && m.cut && Date.now() - m.at < ORD_FULL_MS && m.at <= Date.now();
-  if(!fresh(mark)){ full(); return; }
-  col.get({source: 'cache'}).then(c=>{
+  col.get({source: 'cache'}).then(async c=>{
     if(off) return;
-    if(!c.size || c.docs.filter(d=> !(d.data().createdAt >= mark.cut)).length < mark.n){ full(); return; }   // copie du téléphone incomplète
-    const all = new Map(c.docs.map(d=> [d.id, d.data()]));
-    const emit = (fromCache, changes)=> ordersArrived([...all.keys()].sort((a, b)=> a < b ? -1 : 1).map(k=> all.get(k)), fromCache, changes);
+    if(!c.size){ full(); return; }
+    let mark = ordMark(); const now = Date.now();
+    const known = !!(mark && mark.cut && mark.at <= now && now - mark.at < ORD_FULL_MS);
+    if(!known) mark = {at: now, cur: mark && mark.at <= now ? mark.cur || mark.at : now - 7*86400e3, cut: new Date(now - ORD_DAYS*86400e3).toISOString()};
+    const all = new Map(c.docs.map(d=> [d.id, d.data()])), mine = ordOld(c.docs, mark.cut);
+    const emit = (fromCache, changes)=>{ ordersArrived([...all.keys()].sort((a, b)=> a < b ? -1 : 1).map(k=> all.get(k)), fromCache, changes); };
+    emit(true, []);   // affichage immédiat, avant toute réponse du serveur
+    if(known && mine < mark.n){ full(); return; }   // copie du téléphone incomplète
     let ready = false;
-    emit(true, []);
     ordTouch = (id, data)=>{ if(data && data.createdAt >= mark.cut) return; if(data) all.set(id, data); else if(!all.delete(id)) return; emit(!ready, []); };
-    // l'app reste ouverte plus de 12 h : relecture complète au retour dans l'app
-    timer = setInterval(()=>{ if(!off && !document.hidden && navigator.onLine && !fresh(mark)){ clearInterval(timer); offs.splice(0).forEach(f=>f()); full(); } }, 60e3);
+    // 3 jours sans relecture complète (ou ancienne version de l'app) : seulement si le compte ne tombe pas juste
+    const seen = {a: false, b: false, c: false}, tick = ()=>{ if(seen.a && seen.b && seen.c && counted){ mark.cur = Date.now(); ordSetMark({...mark, n: ordOld([...all.values()].map(o=> ({data: ()=> o})), mark.cut)}); } };
+    let counted = false;
+    timer = setInterval(()=>{ if(off || document.hidden || !navigator.onLine) return; if(Date.now() - mark.at > ORD_FULL_MS) full(); else tick(); }, 5*60e3);
     offs.push(col.where('createdAt', '>=', mark.cut).onSnapshot({includeMetadataChanges: true}, snap=>{
       if(off) return;
-      const live = !snap.metadata.fromCache;
+      const live = !snap.metadata.fromCache; seen.a = live;
       snap.docs.forEach(d=> all.set(d.id, d.data()));
       snap.docChanges().forEach(ch=>{ if(ch.type === 'removed') all.delete(ch.doc.id); });
-      if(live){ ready = true; const has = new Set(snap.docs.map(d=> d.id)); all.forEach((o, id)=>{ if(o.createdAt >= mark.cut && !has.has(id)) all.delete(id); }); }   // supprimées sur un autre téléphone
-      emit(!live, snap.docChanges());
+      if(live){ const has = new Set(snap.docs.map(d=> d.id)); all.forEach((o, id)=>{ if(o.createdAt >= mark.cut && !has.has(id)) all.delete(id); }); }   // supprimées sur un autre téléphone
+      const first = live && !ready; if(live) ready = true;
+      emit(!live, snap.docChanges()); if(first) tick();
     }, ()=> warnStorage()));
-    offs.push(col.where('zr.updatedAt', '>', new Date(mark.at - 3600e3).toISOString()).onSnapshot(snap=>{
+    const since = new Date(mark.cur - 3600e3).toISOString();
+    [['zr.updatedAt', 'b'], ['returnInfo.at', 'c']].forEach(([f, k])=> offs.push(col.where(f, '>', since).onSnapshot({includeMetadataChanges: true}, snap=>{
       if(off) return;
+      seen[k] = !snap.metadata.fromCache;
       let n = 0;
-      snap.docs.forEach(d=>{ const o = d.data(); if(o.createdAt >= mark.cut) return; all.set(d.id, o); n++; });   // les récentes viennent de l'écoute ci-dessus
-      if(n) emit(!ready, []);
-    }, ()=> warnStorage()));
+      snap.docChanges().forEach(ch=>{ if(ch.type === 'removed') return; const o = ch.doc.data(); if(o.createdAt >= mark.cut) return; all.set(ch.doc.id, o); n++; });   // les récentes viennent de l'écoute ci-dessus
+      if(n) emit(!ready, []); else tick();
+    }, ()=> warnStorage())));
+    let srv = null;
+    while((srv = await ordCount(mark.cut)) === null){ if(off || !ordTouch) return; await new Promise(r=> setTimeout(r, 60e3)); }   // pas de réponse (réseau, limite) : on garde la copie
+    if(off || !ordTouch) return;
+    if(srv !== ordOld([...all.values()].map(o=> ({data: ()=> o})), mark.cut)){ full(); return; }
+    counted = true; tick();
   }).catch(()=>{ if(!off) full(); });
 }
 // anciennes commandes : l'écriture de ce téléphone est reprise depuis la copie locale (aucune lecture Firebase)
@@ -5017,9 +5045,22 @@ function sanitizePhone(phone){
 }
 async function loadCustomers(){
   if(!FIREBASE_OK){ warnStorage(); return; }
+  const col = db.collection('customers'), put = m =>{ try{ localStorage.setItem('customersFull', JSON.stringify(m)); }catch(e){} };
+  let mark = null; try{ mark = JSON.parse(localStorage.getItem('customersFull') || 'null'); }catch(e){}
+  // copie du téléphone + clientes ayant commandé depuis la dernière fois (avant : toutes les clientes relues à chaque ouverture de la page)
+  if(mark && mark.at <= Date.now() && Date.now() - mark.at < 72*3600e3) try{
+    const c = await col.get({source: 'cache'});
+    if(c.size && c.size >= mark.n){
+      const m = new Map(c.docs.map(d=> [d.id, d.data()])); customers = [...m.values()];
+      const now = Date.now(), s = await withTimeout(col.where('lastOrderAt', '>', new Date((mark.cur || mark.at) - 3600e3).toISOString()).get({source: 'server'}), 8000).catch(()=> null);
+      if(s){ s.docs.forEach(d=> m.set(d.id, d.data())); customers = [...m.values()]; put({...mark, cur: now, n: m.size}); }
+      return;
+    }
+  }catch(e){}
   try{
-    const snap = await getQuick(db.collection('customers'), 6000, sn=>{ customers = sn.docs.map(d=>d.data()); });
+    const now = Date.now(), snap = await getQuick(col, 6000, sn=>{ customers = sn.docs.map(d=>d.data()); if(!sn.metadata.fromCache) put({at: now, cur: now, n: sn.size}); });
     customers = snap.docs.map(d=>d.data());
+    if(!snap.metadata.fromCache) put({at: now, cur: now, n: snap.size});
   }catch(e){ warnStorage(); }
 }
 async function upsertCustomer(order){
