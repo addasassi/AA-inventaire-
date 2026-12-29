@@ -1255,6 +1255,48 @@ async function tgFile(req, env){
   return new Response(g.body, {headers: {...CORS, 'Content-Type': /png$/i.test(f.file_path) ? 'image/png' : /webp$/i.test(f.file_path) ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400'}});
 }
 
+/* 🤖 lecture d'un message de cliente par l'IA Cloudflare (page /parse et nom dans l'alerte rupture) */
+async function aiRead(env, text, hintW, hintC){
+  const sys = `Tu lis un message de cliente algérienne (arabe, darija, français, arabizi) pour une commande livrée par ZR Express.
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
+{"name": nom et prénom ou "", "phone": numéro algérien 0XXXXXXXXX ou "", "wilaya_code": numéro de wilaya 1-58 ou null, "wilaya": nom officiel de la wilaya en français ou "", "commune": nom officiel de la commune en français ou "", "address": quartier / rue / repère ou "", "delivery": "stopdesk" si elle récupère au bureau/agence/stop desk, "domicile" si livraison à la maison, sinon null, "office": ville du bureau stop desk ou ""}
+Règles : n'invente rien ; une ville/commune citée (ex. "فالعلمة" = El Eulma, "بوسعادة" = Bou Saada) va dans "commune" et permet de déduire la wilaya ; "دزاير/العاصمة"=Alger, "بقاية/بجاية"=Béjaïa, "وهران/wahran"=Oran ; "اسمي/nesmi/smiti" = "je m'appelle" (ne fait pas partie du nom).
+NOM : "name" = seulement le nom de la personne (prénom ET nom de famille s'ils sont donnés, même sur deux lignes : "الاسم" = prénom, "اللقب" = nom de famille), écrit comme dans le message. Jamais de salutation, de lieu, de produit ni de mot comme "الزبونة", "ماما", "اختي". Le nom ne va JAMAIS dans "address".
+ADRESSE : "address" = seulement quartier / cité / rue / repère (حي، شارع، قرب…), sans le nom de la personne, sans la wilaya ni la commune si elles sont seules.`;
+  const sysFull = sys + (hintW && hintC ? `\nLa wilaya semble être "${hintW}". Si c'est bien elle, "commune" doit être EXACTEMENT un nom de cette liste (choisis le plus proche de ce qu'écrit la cliente, même avec une faute ou en arabe) : ${hintC}` : '');
+  const models = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct'];
+  let out = null, err = '';
+  for(const m of models){
+    try{
+      const r = await env.AI.run(m, {messages: [{role: 'system', content: sysFull}, {role: 'user', content: text}], max_tokens: 300, temperature: 0});
+      const raw = typeof r === 'string' ? r : (r && (r.response || r.result || '')) || '';
+      const obj = typeof raw === 'object' ? raw : JSON.parse((String(raw).match(/\{[\s\S]*\}/) || ['{}'])[0]);
+      if(obj && typeof obj === 'object'){ out = obj; break; }
+    }catch(e){ err = String(e && e.message || e).slice(0, 200); }
+  }
+  return {out, err};
+}
+/* nom de la cliente dans les messages d'une commande, mêmes règles que l'app : étiquette (« الاسم : … »), sinon l'IA, sinon la 1re ligne
+   qui n'est ni un lieu ni une salutation. Un mot que la cliente n'a pas écrit n'est jamais montré. Rien de sûr → ''. */
+const nameNorm = t => String(t || '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[ً-ٰٟـ]/g, '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const NAME_LBL = /^\s*(?:(?:انا|أنا|نا)\s+)?(?:(?:ال)?[اإأ]سم(?:ي)?|يسموني|سموني|سميتي|سمي)(?:\s+(?:و\s*)?(?:ال)?لقب(?:ي)?)?(?:\s+الكامل)?(?=[\s:：\-–])\s*[:：\-–]?\s*|^\s*(?:nom\s*(?:et|&)?\s*pr[ée]nom|pr[ée]nom\s*(?:et|&)?\s*nom|nom\s+complet|full\s*name|nom|pr[ée]nom|name)(?=[\s:：\-–])\s*[:：\-–]?\s*/i;
+const NAME_LAST = /^\s*(?:ال)?لقب(?:ي)?\s*[:：\-–]\s*|^\s*nom(?:\s+de\s+famille)?\s*[:：\-–]\s*/i, NAME_FIRST = /^\s*(?:ال)?[اإأ]سم(?:ي)?\s*[:：\-–]\s*|^\s*pr[ée]nom\s*[:：\-–]\s*/i;
+const NOT_NAME = /(^| )(حي|شارع|نهج|طريق|عماره|زنقه|قرب|بجانب|مقابل|حومه|ولايه|بلديه|دايره|دائره|مكتب|بيرو|بورو|للدار|الدار|للمنزل|المنزل|توصيل|سلام|السلام|عليكم|مرحبا|راني|نحب|حبيت|نطلب|بغيت|شكرا|المجموع|مجموع|الف|cite|rue|route|quartier|residence|lotissement|bureau|stop|desk|stopdesk|domicile|maison|wilaya|commune|total|prix|salam|slm|bonjour|bonsoir|merci|commande|taille|xl|xxl|adrar|alger|ادرار|الشلف|الاغواط|ام البواقي|باتنه|بجايه|بسكره|بشار|البليده|البويره|تمنراست|تبسه|تلمسان|تيارت|تيزي وزو|الجزاير|العاصمه|الجلفه|جيجل|سطيف|سكيكده|بلعباس|عنابه|قالمه|قسنطينه|المديه|مستغانم|المسيله|معسكر|ورقله|وهران|البيض|اليزي|برج بوعريريج|بومرداس|الطارف|تندوف|تيسمسيلت|الوادي|خنشله|سوق اهراس|تيبازه|ميله|عين الدفلي|النعامه|عين تموشنت|غردايه|غليزان)( |$)/;
+async function clientName(env, texts){
+  const text = texts.join('\n').slice(0, 1500), lines = text.replace(new RegExp(TG_PHONE.source, 'g'), '\n').split(/\n+/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const neat = n => String(n || '').replace(/^[\s:：\-–|.,،]+|[\s:：\-–|.,،]+$/g, '').slice(0, 40), ok = n => /\p{L}{2}/u.test(n) && !/\d/.test(n);
+  const f = lines.find(l => NAME_FIRST.test(l) && !/لقب/.test(l)), g = lines.find(l => NAME_LAST.test(l) && !/[اإأ]سم/.test(l));
+  if(f && g && f !== g){ const n = neat(g.replace(NAME_LAST, '') + ' ' + f.replace(NAME_FIRST, '')); if(ok(n)) return {name: n, by: 'etiquette'}; }
+  for(const l of lines){ const m = l.match(NAME_LBL); if(!m) continue; const n = neat(l.slice(m[0].length)); if(ok(n)) return {name: n, by: 'etiquette'}; }
+  if(!text.trim()) return {name: '', by: ''};
+  if(env.AI) try{
+    const r = await Promise.race([aiRead(env, text, '', ''), new Promise(z => setTimeout(() => z(null), 9000))]), n = neat(r && r.out && r.out.name), has = new Set(nameNorm(text).split(' '));
+    if(n && ok(n) && nameNorm(n).split(' ').every(w => has.has(w))) return {name: n, by: 'ia'};
+  }catch(e){}
+  // l'IA n'a pas répondu : 1re ligne courte sans chiffres, sans lieu ni salutation
+  const l = lines.find(l => !/\d/.test(l) && l.length <= 40 && /\p{L}{2}/u.test(l) && !NOT_NAME.test(nameNorm(l)) && !WILAYAS.some(w => nameNorm(w) === nameNorm(l)));
+  return {name: neat(l), by: l ? 'ligne' : ''};
+}
 /* ⛔ Rupture dans une commande du groupe, SANS ouvrir l'app.
    Durable Object « PhotoScan » : chaque photo du groupe est comparée ici aux empreintes du stock (tgPrints, envoyées par l'app
    une fois par photo) ; modèle reconnu à coup sûr ET stock à 0 → notification sur les téléphones + réponse du bot sous la photo.
@@ -1281,7 +1323,7 @@ export class PhotoScan{
       const first = this.rows('SELECT MIN(at) AS a FROM q WHERE done = 0')[0].a || Date.now();
       await this.ctx.storage.setAlarm(Math.min(Date.now() + 6000, first + 25000)); return Response.json({ok: true});
     }
-    if(path === '/say') return Response.json(await this.say(b.chat, b.mids, b.on, b.items, true));
+    if(path === '/say') return Response.json(await this.say(b.chat, b.mids, b.on, b.items, true, b.who));
     if(path === '/stat') return Response.json({ok: true, photos: this.rows('SELECT COUNT(*) AS n FROM prints')[0].n, attente: this.rows('SELECT COUNT(*) AS n FROM q WHERE done = 0')[0].n, last: (await this.ctx.storage.get('last')) || null});
     return Response.json({ok: false}, {status: 404});
   }
@@ -1299,7 +1341,7 @@ export class PhotoScan{
   }
   async notify(mid, items, who){
     const names = [...new Set(items.map(x => x.name))];
-    await pushNotify([{id: 'rup-' + mid, kind: 'tgrup', ttl: 6 * 3600, title: '⛔ مودال rupture في طلبية', body: names.join('، ').slice(0, 140) + ' — لازم ' + (names.length > 1 ? 'يتبدلو' : 'يتبدل') + (who ? ' · ' + who : '')}]).catch(() => {});
+    await pushNotify([{id: 'rup-' + mid, kind: 'tgrup', ttl: 6 * 3600, title: '⛔ مودال rupture في طلبية', body: names.join('، ').slice(0, 140) + ' — لازم ' + (names.length > 1 ? 'يتبدلو' : 'يتبدل') + (who ? '\n👤 ' + who : '')}]).catch(() => {});
   }
   // empreintes du stock : on ne relit que celles qui ont changé (1 lecture si rien n'a bougé)
   async refresh(){
@@ -1349,14 +1391,29 @@ export class PhotoScan{
       }
     }
     if(this.rows("SELECT 1 AS x FROM q WHERE done = 0 AND file <> '' LIMIT 1").length){ await this.ctx.storage.setAlarm(Date.now() + (wait.length ? 1500 : 100)); return; }
-    // tout est lu : une réponse sous chaque photo concernée, puis UNE notification par commande (séparée par la ligne d'emojis)
-    const all = this.rows('SELECT mid, chat, file, text, res FROM q WHERE done < 2 ORDER BY mid'), runs = [[]];
-    for(const m of all){ if(!m.file && tgOnly(m.text)) runs.push([]); else runs[runs.length - 1].push(m); }
-    this.sql.exec('UPDATE q SET done = 2');
+    // tout est lu : une réponse sous chaque photo concernée, puis UNE notification par commande, avec le nom et le numéro de la cliente.
+    // Les messages des 15 dernières minutes servent de contexte (numéro envoyé avant ou un peu après les photos), découpés comme dans l'app.
+    const all = this.rows('SELECT mid, chat, file, text, res, done, at FROM q WHERE done < 2 OR at > ? ORDER BY mid', Date.now() - 9e5), runs = []; let run = null;
+    const tels = t => [...new Set((String(t || '').match(new RegExp(TG_PHONE.source, 'g')) || []).map(x => x.replace(/\D/g, '').slice(-9)))];
+    for(const m of all){
+      if(!m.file && tgOnly(m.text)){ run = null; continue; }
+      const t = tels(m.text), last = run && run.l[run.l.length - 1];
+      if(run && ((t.length && run.tel.length && t.some(x => !run.tel.includes(x))) || (m.file && run.photo && run.tel.length && !last.file))) run = null;
+      if(!run) runs.push(run = {l: [], tel: [], photo: false});
+      run.l.push(m); t.forEach(x => run.tel.includes(x) || run.tel.push(x)); if(m.file) run.photo = true;
+    }
+    // photos en rupture mais numéro pas encore écrit : on lui laisse 25 s (la dernière commande seulement)
+    const end = runs[runs.length - 1], rup = m => m.done < 2 && m.res && m.res !== '[]';
+    if(end && run === end && !end.tel.length && end.l.some(rup) && Date.now() - end.l[end.l.length - 1].at < 25000){ await this.ctx.storage.setAlarm(Date.now() + 6000); return; }
+    const top = all.length ? all[all.length - 1].mid : 0;
+    this.sql.exec('UPDATE q SET done = 2 WHERE mid <= ? AND (done = 1 OR file = \'\')', top);
     for(const run of runs){
-      const tel = [...new Set(run.map(m => (String(m.text).match(TG_PHONE) || [''])[0]).filter(Boolean))], out = [];
-      for(const m of run){ const l = [...new Map(JSON.parse(m.res || '[]').map(x => [x.k, x])).values()]; if(!l.length) continue; const s = await this.say(m.chat, [m.mid], m.mid, l, false); (s.fresh || []).forEach(x => out.push({...x, mid: m.mid})); }
-      if(out.length) await this.notify(out[0].mid, out, tel.length === 1 ? tel[0].trim() : '');
+      const out = [];
+      for(const m of run.l){ if(!rup(m)) continue; const l = [...new Map(JSON.parse(m.res).map(x => [x.k, x])).values()], s = await this.say(m.chat, [m.mid], m.mid, l, false); (s.fresh || []).forEach(x => out.push({...x, mid: m.mid})); }
+      if(!out.length) continue;
+      const txt = run.l.map(m => m.text).filter(Boolean), c = await clientName(this.env, txt.filter(t => tels(t).length).concat(txt.filter(t => !tels(t).length))).catch(() => ({name: '', by: ''}));
+      await this.notify(out[0].mid, out, [c.name, run.tel[0] ? '0' + run.tel[0] : ''].filter(Boolean).join(' · '));
+      await this.ctx.storage.put('last', {...((await this.ctx.storage.get('last')) || {}), nom: c.by || 'absent'});   // comment le nom a été trouvé (jamais le nom : page publique)
     }
     const old = Date.now() - 3 * 864e5; this.sql.exec('DELETE FROM q WHERE at < ?', old); this.sql.exec('DELETE FROM said WHERE at < ?', old);
   }
@@ -1372,7 +1429,7 @@ async function tgRupture(req, env){
   const m = fromFs({mapValue: {fields: (await r.json()).fields || {}}}), cfg = (await fsGetDoc('meta/tg')) || {};
   if(!m.chat || m.chat !== cfg.chatId || (m.status !== 'new' && m.status !== 'saving')) return json({ok: true, sent: 0});
   const pre = m.chat.replace('-', 'g') + '_', mids = [b.id].concat(Array.isArray(b.ids) ? b.ids.slice(0, 60) : []).filter(x => ID.test(x) && String(x).startsWith(pre)).map(num);
-  const s = await scanCall(env, '/say', {chat: m.chat, mids: [...new Set(mids)], on: mids.includes(num(b.on)) ? num(b.on) : num(b.id), items});
+  const s = await scanCall(env, '/say', {chat: m.chat, mids: [...new Set(mids)], on: mids.includes(num(b.on)) ? num(b.on) : num(b.id), items, who: String(b.who || '').replace(/\s+/g, ' ').slice(0, 70)});
   return json({ok: !!s.ok, sent: s.sent || 0}, s.ok ? 200 : 502);
 }
 
@@ -1900,25 +1957,9 @@ export default {
         const text = String(body.text || '').slice(0, 2000);
         if(!text.trim()) return json({ok: false, error: 'texte vide'}, 400);
         if(!env.AI) return json({ok: false, error: 'IA non activée'}, 501);
-        const sys = `Tu lis un message de cliente algérienne (arabe, darija, français, arabizi) pour une commande livrée par ZR Express.
-Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
-{"name": nom et prénom ou "", "phone": numéro algérien 0XXXXXXXXX ou "", "wilaya_code": numéro de wilaya 1-58 ou null, "wilaya": nom officiel de la wilaya en français ou "", "commune": nom officiel de la commune en français ou "", "address": quartier / rue / repère ou "", "delivery": "stopdesk" si elle récupère au bureau/agence/stop desk, "domicile" si livraison à la maison, sinon null, "office": ville du bureau stop desk ou ""}
-Règles : n'invente rien ; une ville/commune citée (ex. "فالعلمة" = El Eulma, "بوسعادة" = Bou Saada) va dans "commune" et permet de déduire la wilaya ; "دزاير/العاصمة"=Alger, "بقاية/بجاية"=Béjaïa, "وهران/wahran"=Oran ; "اسمي/nesmi/smiti" = "je m'appelle" (ne fait pas partie du nom).
-NOM : "name" = seulement le nom de la personne (prénom ET nom de famille s'ils sont donnés, même sur deux lignes : "الاسم" = prénom, "اللقب" = nom de famille), écrit comme dans le message. Jamais de salutation, de lieu, de produit ni de mot comme "الزبونة", "ماما", "اختي". Le nom ne va JAMAIS dans "address".
-ADRESSE : "address" = seulement quartier / cité / rue / repère (حي، شارع، قرب…), sans le nom de la personne, sans la wilaya ni la commune si elles sont seules.`;
         const hintW = String(body.wilaya || '').slice(0, 60);
         const hintC = Array.isArray(body.communes) ? body.communes.slice(0, 160).map(x => String(x).slice(0, 60)).join(' | ') : '';
-        const sysFull = sys + (hintW && hintC ? `\nLa wilaya semble être "${hintW}". Si c'est bien elle, "commune" doit être EXACTEMENT un nom de cette liste (choisis le plus proche de ce qu'écrit la cliente, même avec une faute ou en arabe) : ${hintC}` : '');
-        const models = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct'];
-        let out = null, err = '';
-        for(const m of models){
-          try{
-            const r = await env.AI.run(m, {messages: [{role: 'system', content: sysFull}, {role: 'user', content: text}], max_tokens: 300, temperature: 0});
-            const raw = typeof r === 'string' ? r : (r && (r.response || r.result || '')) || '';
-            const obj = typeof raw === 'object' ? raw : JSON.parse((String(raw).match(/\{[\s\S]*\}/) || ['{}'])[0]);
-            if(obj && typeof obj === 'object'){ out = obj; break; }
-          }catch(e){ err = String(e && e.message || e).slice(0, 200); }
-        }
+        const {out, err} = await aiRead(env, text, hintW, hintC);
         return out ? json({ok: true, data: out}) : json({ok: false, error: err || 'réponse IA illisible'}, 502);
       }
       if(path === '/ocr'){   // 📸 capture d'écran d'une conversation → texte des messages de la cliente

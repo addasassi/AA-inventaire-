@@ -223,7 +223,7 @@
     // une photo = un article : on répond sur la photo elle-même ; sinon sur le 1er message de la commande
     const n = d.rows.findIndex(x => x.key === l[0].k), on = l.length === 1 && d.rows.length === g.photos.length && g.photos[n] ? g.photos[n].id : gid(g);
     try{ const auth = await firebase.auth().currentUser.getIdToken();
-      const q = await fetch(API + '/tg/rupture', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: gid(g), on, ids: g.msgs.map(m => m.id), items: l.map(x => ({k: x.k, name: x.name, st: x.st, q: x.q})), auth})});
+      const q = await fetch(API + '/tg/rupture', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: gid(g), on, ids: g.msgs.map(m => m.id), items: l.map(x => ({k: x.k, name: x.name, st: x.st, q: x.q})), who: [d.info.name, d.info.phone || d.info.phoneBad].filter(Boolean).join(' · '), auth})});
       if(!q.ok) throw new Error('groupe ' + q.status);
     }catch(e){ console.warn('rupture', e); setTimeout(() => told.delete(id), 60000); }
   }
