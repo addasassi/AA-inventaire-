@@ -35,8 +35,17 @@
 
   /* ---------- Avant l'enregistrement d'une commande (nouvelle ou modifiée) ---------- */
   function prepare(o){
-    if(!relay || !o || !o.customer) return;
+    if((!relay && !window.zrLink) || !o || !o.customer) return;
     if(o.customer.deliveryType === 'main') return;             // 🤝 remise en main propre : jamais envoyée à ZR
+    // 📎 colis déjà créé à la main chez ZR : on le rattache, aucun nouveau colis
+    const k = window.zrLink;
+    if(k && k.parcelId && !(o.zr && o.zr.parcelId)){
+      const now = new Date().toISOString(), w = (typeof wilayasList !== 'undefined' ? wilayasList : []).find(x => norm(x.name) === norm(o.customer.wilaya));
+      if(w) o.customer.wilayaCode = w.code;
+      o.zr = {status: 'sent', active: true, parcelId: k.parcelId, tracking: k.tracking || '', state: k.state || 'Commande reçue', stage: k.stage || 'created', situation: '',
+        sentAt: k.at && !isNaN(Date.parse(k.at)) ? new Date(k.at).toISOString() : now, updatedAt: now, lastCheck: 0, error: '', attempts: 0, linked: true};
+      return;
+    }
     const z = o.zr || null;
     const w0 = (typeof wilayasList !== 'undefined' ? wilayasList : []).find(x => norm(x.name) === norm(o.customer.wilaya));
     if(w0) o.customer.wilayaCode = w0.code;
@@ -57,6 +66,7 @@
   /* ---------- Après l'enregistrement : envoi immédiat si pas reportée ---------- */
   function today(){ const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
   function afterSave(o){
+    if(relay && o && o.zr && o.zr.linked && !o.zr.lastCheck){ toast('📎 Liée au colis ' + (o.zr.tracking || 'ZR')); call('/track', {id: o.id}).catch(() => {}); return; }
     if(!relay || !o || !o.zr || o.zr.parcelId || o.zr.status !== 'queued') return;
     if(o.zr.sendAfter && o.zr.sendAfter > today()) return;    // reportée : le Worker l'enverra le jour prévu
     call('/send', {id: o.id}).then(j => {
@@ -869,6 +879,7 @@
   window.zrCall = call;
   window.zrReady = () => !!relay;
 
+  window.zrFind = async q => call('/find', {...q, auth: await firebase.auth().currentUser.getIdToken()});
   window.zrPrepareOrder = prepare;
   window.zrAfterSave = afterSave;
   window.zrBadge = badge;

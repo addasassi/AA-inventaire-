@@ -6137,9 +6137,9 @@ async function saveNewOrder(){
   const verifyInfo = window.verifyReadForm ? window.verifyReadForm() : null;
   if(verifyInfo) newOrder.verify = verifyInfo;
   let swapHold = false;
-  if(!verifyInfo && !isHandOrder && window.swapConfirm && window.swapMatches && window.swapMatches(newOrder).length) swapHold = !(await window.swapConfirm(newOrder));
+  if(!verifyInfo && !isHandOrder && !window.zrLink && window.swapConfirm && window.swapMatches && window.swapMatches(newOrder).length) swapHold = !(await window.swapConfirm(newOrder));
   if(swapHold) newOrder.swapHold = true;
-  else if(!verifyInfo && window.zrPrepareOrder) window.zrPrepareOrder(newOrder);   // 🔎 à vérifier : pas d'envoi ZR
+  else if((!verifyInfo || window.zrLink) && window.zrPrepareOrder) window.zrPrepareOrder(newOrder);   // 🔎 à vérifier : pas d'envoi ZR
   const orderSaved = await saveOrderDoc(newOrder);
   if(!orderSaved){
     toast('Échec — la commande n\'a pas été enregistrée (le stock, lui, est à jour), réessayez', true);

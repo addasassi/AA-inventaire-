@@ -103,14 +103,14 @@
 
   // ce qui manque (bloque) et ce qu'il faut regarder (n'empêche pas)
   function review(g, d){
-    const miss = [], warn = [], f = d.info, items = new Map();
+    const miss = [], block = [], warn = [], f = d.info, items = new Map();   // block : manque vraiment, même si le colis est déjà parti (rupture non comptée)
     d.rows.forEach(r => { if(r.key) items.set(r.key, (items.get(r.key) || 0) + 1); });
     const open = d.rows.filter(r => !r.key && !r.skip && r.s !== 'bar').length;
     if(open) miss.push(open + ' modèle' + (open > 1 ? 's' : '') + ' à choisir');
     if(!items.size && !open) miss.push('aucun article');
-    let sum = 0; const rup = new Map(), h = held(g);
+    let sum = 0; const rup = new Map(), no = new Set(), h = held(g);
     items.forEach((q, k) => { const i = cartLineInfo(k), s = stockOf(k), st = s.n; if(!i){ miss.push('article supprimé du stock'); return; } sum += i.price * q;
-      if(st < q){ miss.push(i.name + (st > 0 ? ' : ' + st + ' en stock' : ' : rupture')); rup.set(k, st > 0 ? st + ' SUR ' + q : 'RUPTURE'); }
+      if(st < q){ no.add(i.name + (st > 0 ? ' : ' + st + ' en stock' : ' : rupture')); miss.push([...no].pop()); rup.set(k, st > 0 ? st + ' SUR ' + q : 'RUPTURE'); }
       else if(h.has(k) && st - h.get(k).q < q) warn.push((st === 1 ? 'Dernière pièce' : 'Dernières pièces') + ' de ' + i.name + ' : déjà dans la commande de ' + h.get(k).who); });
     const bd = bundleDiscount([...items].map(([k, q]) => { const i = cartLineInfo(k); return i ? {productId: parseCartKey(k).productId, price: i.price, qty: q} : null; })); sum -= bd.total || 0;
     const ph = window.phoneCheck ? window.phoneCheck(f.phone || f.phoneBad || '') : {ok: !!f.phone, level: 'ok'};
@@ -124,7 +124,8 @@
     if(d.hidden) warn.push('Si une photo porte « +2, +3… », il manque des modèles');
     const dup = f.phone ? orders.filter(o => o.customer && o.customer.phone === f.phone && Date.now() - Date.parse(o.createdAt) < 15 * 86400e3).sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)[0] : null;
     if(dup) warn.unshift('Déjà une commande avec ce numéro le ' + new Date(dup.createdAt).toLocaleDateString('fr', {day: '2-digit', month: '2-digit'}) + ' (' + Math.round(dup.total || 0) + ' DA)');
-    return {miss, warn, items, sum, total, dup, rup};
+    block.push(...miss.filter(x => !no.has(x)));
+    return {miss, block, warn, items, sum, total, dup, rup};
   }
 
   let lastHtml = '';
@@ -158,6 +159,7 @@
         <label class="tg-tot">Total à encaisser <input type="number" inputmode="numeric" data-total="${i}" value="${v.total || ''}" placeholder="${v.sum} + livraison"> DA</label>
         ${v.miss.length ? `<div class="tg-w miss">Il manque : ${esc(v.miss.join(', '))}</div>` : ''}${v.warn.map(w => `<div class="tg-w">⚠️ ${esc(w)}</div>`).join('')}
         <button type="button" class="tg-go" data-a="confirm" data-i="${i}" ${ok ? '' : 'disabled'}>✅ Confirmer et envoyer à ZR</button>
+        ${window.zrReady && window.zrReady() ? `<button type="button" class="tg-lk" data-a="link" data-i="${i}">📎 Déjà dans ZR</button>` : ''}
         <div class="tg-b"><button type="button" data-a="edit" data-i="${i}">✏️ Modifier</button>${tools}</div><div class="tg-from">${from}</div></div>`;
     }).join('');
     badge(l.length, ready);
@@ -166,7 +168,7 @@
     if(full === lastHtml) return;                              // rien de neuf : on ne casse pas une saisie en cours
     if(document.activeElement && document.activeElement.dataset && document.activeElement.dataset.total !== undefined && box.contains(document.activeElement)) return;
     lastHtml = full; box.innerHTML = full;
-    box.querySelectorAll('button[data-a]').forEach(b => b.onclick = () => ({open, join, del, confirm: confirmOne, edit})[b.dataset.a](l[+b.dataset.i]));
+    box.querySelectorAll('button[data-a]').forEach(b => b.onclick = () => { const g = l[+b.dataset.i], a = b.dataset.a; if(a === 'open' || a === 'edit') setLink(null); ({open, join, del, confirm: confirmOne, edit, link: linkPanel})[a](g); });
     box.querySelectorAll('button[data-pick]').forEach(b => b.onclick = () => { const [i, n, key] = b.dataset.pick.split('|'), d = draftOf(l[+i]); if(!d) return; const r = d.rows[+n]; if(!key) r.skip = true; else r.key = r.key === key ? '' : key; r.u = true; keep(d); });
     box.querySelectorAll('button[data-swap]').forEach(b => b.onclick = () => { const [i, k] = b.dataset.swap.split('|'); swapPanel(l[+i], k); });
     box.querySelectorAll('button[data-drop]').forEach(b => b.onclick = () => { const [i, k] = b.dataset.drop.split('|'); swap(l[+i], k, ''); });
@@ -247,11 +249,54 @@
     base = {id: gid(g), d: clean(d), office: f.delivery === 'stopdesk' ? document.getElementById('o-commune').value : ''};
     return v;
   }
-  async function edit(g){ const d = draftOf(g); if(!d || opening) return; opening = true; try{ const left = d.rows.filter(r => !r.key && !r.skip && r.s !== 'bar').length; await fill(g, d); window.scrollTo(0, 0); const no = cartLow(); if(no.length) toast('⛔ Rupture : ' + no.map(x => x.name).join(', ') + ' — à remplacer', true); else if(left) toast(left + ' modèle(s) à ajouter depuis les catégories', true); }finally{ opening = false; } }
-  async function confirmOne(g){
+  async function edit(g){ const d = draftOf(g); if(!d || opening) return; opening = true; try{ const left = d.rows.filter(r => !r.key && !r.skip && r.s !== 'bar').length; await fill(g, d); window.scrollTo(0, 0); const no = linkFor(g) ? [] : cartLow(); if(no.length) toast('⛔ Rupture : ' + no.map(x => x.name).join(', ') + ' — à remplacer', true); else if(left) toast(left + ' modèle(s) à ajouter depuis les catégories', true); }finally{ opening = false; } }
+  /* 📎 « Déjà dans ZR » : la commande est rattachée au colis créé à la main (stock, suivi et statistiques normaux, aucun nouveau colis).
+     Le lien vaut pour CETTE commande seulement, jusqu'à l'enregistrement ou la sortie du formulaire. */
+  let link = null;
+  const linkFor = g => link && g && link.id === gid(g) ? link.p : null;
+  function setLink(g, p){
+    link = p ? {id: gid(g), p} : null;
+    let b = document.getElementById('tg-link'); if(!p){ if(b) b.remove(); return; }
+    const f = document.getElementById('orderBuilder'); if(!b){ b = document.createElement('div'); b.id = 'tg-link'; f.prepend(b); }
+    b.textContent = '📎 Liée au colis ZR ' + (p.tracking || '') + ' : aucun nouveau colis ne sera créé';
+  }
+  function linkPanel(g){
     const d = draftOf(g); if(!d || saving || opening) return;
-    const v = review(g, d); if(v.miss.length) return;
-    if(v.dup && !await confirmDialog({title: 'Déjà commandé avec ce numéro', text: 'Une commande existe déjà (' + Math.round(v.dup.total || 0) + ' DA). Envoyer quand même celle-ci à ZR ?', ok: 'Oui, envoyer', cancel: 'Non'})) return;
+    const f = d.info, tel = f.phone || f.phoneBad || '', d9 = x => String(x || '').replace(/\D/g, '').slice(-9), want = Number(d.total || f.total) || 0;
+    const m = document.createElement('div'); m.className = 'tg-sw';
+    m.innerHTML = `<div class="tg-sm" role="dialog" aria-label="Déjà dans ZR"><div class="tg-sh"><div><b>📎 Déjà dans ZR</b><small><bdi>${esc(f.name || '?')}</bdi> · <bdi>${esc(tel || '?')}</bdi>${want ? ' · ' + want + ' DA' : ''}</small></div><button type="button" class="tg-sx" aria-label="Fermer">✕</button></div>
+      <div class="tg-zf"><input type="text" autocapitalize="characters" autocomplete="off" placeholder="N° de suivi du colis"><button type="button">Chercher</button></div><div class="tg-sl"></div></div>`;
+    document.body.appendChild(m); m.onclick = e => { if(e.target === m) m.remove(); }; m.querySelector('.tg-sx').onclick = () => m.remove();
+    const out = m.querySelector('.tg-sl'), inp = m.querySelector('input'); let turn = 0;
+    const run = async (q, none) => {
+      const me = ++turn; out.innerHTML = '<p>⏳ Recherche chez ZR…</p>';
+      try{
+        const j = await window.zrFind(q); if(me !== turn || !m.isConnected) return; if(!j.ok) throw new Error(j.error || 'erreur');
+        const l = j.list || []; if(!l.length){ out.innerHTML = '<p>' + none + '</p>'; return; }
+        out.innerHTML = l.map((p, i) => { const bad = [], other = !!d9(tel) && p.tels.length > 0 && !p.tels.includes(d9(tel));
+          if(other) bad.push('Autre numéro de téléphone : ' + p.tels.map(t => '0' + t).join(', ')); if(!p.tels.length) bad.push('Numéro non donné par ZR : vérifiez le nom');
+          if(p.amount != null && want && Math.round(p.amount) !== Math.round(want)) bad.push('Montant chez ZR : ' + Math.round(p.amount) + ' DA, ici : ' + want + ' DA');
+          return `<div class="tg-zp"><b dir="ltr">${esc(p.tracking || 'Sans n° de suivi')}</b><div><bdi>${esc(p.name || '?')}</bdi>${p.amount != null ? ' · ' + Math.round(p.amount) + ' DA' : ''}</div><small>${esc(p.state)}${p.at && !isNaN(Date.parse(p.at)) ? ' · ' + new Date(p.at).toLocaleString('fr', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : ''}</small>
+            ${bad.map(x => '<div class="tg-w">⚠️ ' + esc(x) + '</div>').join('')}${p.used ? '<div class="tg-w miss">Ce colis est déjà lié à une autre commande de l\'app (' + esc(p.used.name) + ')</div>' : other ? '<div class="tg-w miss">Ce colis est celui d\'une autre cliente</div>' : `<button type="button" class="tg-go" data-n="${i}">📎 C'est ce colis</button>`}</div>`; }).join('');
+        out.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { m.remove(); useParcel(g, l[+b.dataset.n]); });
+      }catch(e){ if(me === turn) out.innerHTML = '<p>⚠️ ' + esc(e.message || 'Recherche impossible') + '. Réessayez.</p>'; }
+    };
+    const byNo = () => { const t = inp.value.trim(); if(t) run({tracking: t}, 'Aucun colis avec ce numéro. Vérifiez-le sur le bordereau.'); };
+    m.querySelector('.tg-zf button').onclick = byNo; inp.onkeydown = e => { if(e.key === 'Enter') byNo(); };
+    if(d9(tel).length === 9) run({phone: tel}, 'Aucun colis trouvé avec ce téléphone. Écrivez le n° de suivi du bordereau.'); else out.innerHTML = '<p>Écrivez le n° de suivi du bordereau.</p>';
+  }
+  async function useParcel(g, p){
+    const d = draftOf(g); if(!d || saving || opening) return;
+    if(p.amount > 0) d.total = Math.round(p.amount);          // ce que ZR encaisse vraiment
+    setLink(g, p);
+    if(review(g, d).block.length) await edit(g); else await confirmOne(g, true);   // il manque un modèle… → formulaire, le lien reste
+  }
+
+  async function confirmOne(g, linked){
+    const d = draftOf(g); if(!d || saving || opening) return;
+    if(linked !== true) setLink(null);
+    const v = review(g, d); if(linked === true ? v.block.length : v.miss.length) return;
+    if(v.dup && !linkFor(g) && !await confirmDialog({title: 'Déjà commandé avec ce numéro', text: 'Une commande existe déjà (' + Math.round(v.dup.total || 0) + ' DA). Envoyer quand même celle-ci à ZR ?', ok: 'Oui, envoyer', cancel: 'Non'})) return;
     saving = true;
     const ov = document.createElement('div'); ov.className = 'tg-ov'; ov.textContent = '⏳ Enregistrement…'; document.body.appendChild(ov);
     const had = new Set(orders.map(o => o.id));
@@ -313,7 +358,7 @@
     const orig = window.saveNewOrder; if(typeof orig !== 'function' || orig._tg) return;
     const w = async function(){
       const g = active; if(!g) return orig.apply(this, arguments);
-      const low = cartLow();
+      const lk = linkFor(g), low = lk ? [] : cartLow();        // colis déjà parti : le stock ne bloque plus
       if(low.length){ await confirmDialog({title: '⛔ Rupture de stock', text: low.map(x => x.name + (x.st > 0 ? ' : ' + x.st + ' en stock' : ' : rupture')).join(' · ') + '. Remplacez ou retirez ' + (low.length > 1 ? 'ces articles' : 'cet article') + ' avant d\'enregistrer.', ok: 'Compris', cancel: 'Fermer'}); return; }
       const ref = db.collection('tgMsgs').doc(g.msgs[0].id);
       try{
@@ -323,18 +368,20 @@
       if(seen) seen.out = new Set((seen.b ? seen.b.d.rows : []).concat(seen.now).filter(r => r.old || (r.key && stockOf(r.key).n < 1)));
       const had = new Set(orders.map(o => o.id)), t0 = new Date(Date.now() - 2000).toISOString();
       let o = null;
+      window.zrLink = lk;
       try{ return await orig.apply(this, arguments); }
       finally{
+        window.zrLink = null;
         o = orders.find(x => !had.has(x.id) && x.createdBy === who() && x.createdAt >= t0);
         try{
-          if(o){ await mark(g, {status: 'done', orderId: o.id, doneBy: who(), doneAt: Date.now()}); if(active === g) active = null; db.collection('tgDrafts').doc(gid(g)).delete().catch(() => {}); }
+          if(o){ setLink(null); await mark(g, {status: 'done', orderId: o.id, doneBy: who(), doneAt: Date.now()}); if(active === g) active = null; db.collection('tgDrafts').doc(gid(g)).delete().catch(() => {}); }
           else await ref.update({status: 'new'});
           if(o && seen) learn(seen, o).catch(e => console.warn('mémoire', e));
         }catch(e){ if(o) toast('Commande enregistrée, mais elle reste dans « À confirmer » : ignorez-la avec 🗑️', true); }
       }
     };
     w._tg = true; window.saveNewOrder = w;
-    const home = window.showOrdersHome; window.showOrdersHome = function(){ active = null; const r = home.apply(this, arguments); render(); return r; };
+    const home = window.showOrdersHome; window.showOrdersHome = function(){ active = null; if(!saving) setLink(null); const r = home.apply(this, arguments); render(); return r; };
   }
 
   /* 🧠 commande enregistrée : ce qui a été corrigé est retenu, puis les commandes qui attendent sont relues avec */
@@ -419,6 +466,10 @@
       .tg-ask{display:flex;gap:9px;border-top:1px solid rgba(128,128,128,.25);padding:9px 0;} .tg-ask .q{width:58px;height:78px;object-fit:cover;border-radius:8px;flex:none;} .tg-cs{display:flex;gap:7px;flex-wrap:wrap;margin-top:5px;} .tg-cs button{width:70px;border:2px solid transparent;border-radius:9px;padding:2px;background:rgba(128,128,128,.13);color:inherit;font:inherit;} .tg-cs button.on{border-color:#1f9d55;} .tg-cs button:disabled{opacity:.45;} .tg-cs img{width:100%;height:66px;object-fit:cover;border-radius:6px;display:block;} .tg-cs small{display:block;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .tg-cs .tg-skip{width:auto;padding:8px;font-size:12px;font-weight:700;}
       .tg-tot{display:flex;align-items:center;gap:7px;font-size:14.5px;font-weight:800;margin:8px 0;} .tg-tot input{flex:1;min-width:0;border:1.5px solid rgba(128,128,128,.4);border-radius:10px;padding:9px;font:inherit;font-size:17px;font-weight:800;background:transparent;color:inherit;}
       .tg-w.miss{color:#c0392b;} html[data-theme="dark"] .tg-w.miss{color:#ff7b6b;} .tg-shot{font-size:13.5px;margin-top:5px;} .tg-shot img{width:100%;border-radius:8px;margin-top:5px;} .tg-from{font-size:12px;opacity:.65;margin-top:7px;}
+      .tg-lk{width:100%;border:1.5px solid rgba(128,128,128,.5);border-radius:13px;padding:12px;margin-top:8px;background:transparent;color:inherit;font:inherit;font-size:15px;font-weight:800;}
+      #tg-link{background:#fff2c2;color:#3a2a00;border-radius:14px;padding:12px 14px;margin:0 0 12px;font-weight:700;font-size:14px;line-height:1.4;}
+      .tg-zf{display:flex;gap:8px;margin:12px 0;} .tg-sm .tg-zf input{flex:1;min-width:0;margin:0;} .tg-zf button{border:0;border-radius:12px;padding:0 16px;background:#3a2530;color:#fff;font:inherit;font-weight:800;}
+      .tg-zp{border:1.5px solid rgba(128,128,128,.35);border-radius:16px;padding:13px;margin-bottom:11px;line-height:1.5;} .tg-zp>b{font-size:17px;}
       .tg-go{width:100%;border:0;border-radius:13px;padding:14px;margin-top:9px;background:#1f9d55;color:#fff;font:inherit;font-size:16px;font-weight:800;} .tg-go:disabled{opacity:.4;} .tg-b .tg-go{margin:0;} .tg-b .tg-go.alt{background:#6b5a66 !important;}
       .tg-card{scroll-margin-top:calc(74px + env(safe-area-inset-top));} .tg-card.rup{border:2.5px solid #d3202f;} .tg-it.no img{filter:grayscale(1);opacity:.55;outline:3px solid #d3202f;outline-offset:-3px;} .tg-it em{position:absolute;z-index:1;left:0;right:0;top:46px;background:#d3202f;color:#fff;font-style:normal;font-weight:800;text-align:center;padding:4px 0;font-size:13px;}
       .tg-rup{background:#d3202f;color:#fff;border-radius:13px;padding:11px;margin-top:8px;font-size:15px;} .tg-rup>div+div{display:flex;gap:8px;margin-top:9px;} .tg-rup button{flex:1;border:0;border-radius:11px;padding:12px 6px;font:inherit;font-weight:800;background:#fff;color:#b3121f;} .tg-rup button.x{flex:none;padding:12px;background:rgba(255,255,255,.2);color:#fff;}

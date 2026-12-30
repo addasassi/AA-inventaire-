@@ -451,6 +451,41 @@ async function createParcel(env, o){
   return {parcelId: created.id, tracking: (parcel && parcel.trackingNumber) || '', state: parcel && parcel.state};
 }
 
+/* 📎 Colis déjà créé à la main sur le site ZR : retrouvé par son n° de suivi ou par le téléphone de la cliente (lecture seule).
+   Réservé aux comptes de l'app : la réponse contient des noms et des numéros. */
+async function findParcels(env, b){
+  if(typeof b.auth !== 'string' || b.auth.length < 100) return json({ok: false, error: 'Reconnectez-vous'}, 403);
+  const a = await realFetch(`${FS}/orders/_acces`, {headers: {Authorization: 'Bearer ' + b.auth}});   // ce sont les règles Firestore qui décident
+  if(!a.ok && a.status !== 404) return json({ok: false, error: a.status === 429 ? 'Limite Firebase du jour atteinte' : 'Reconnectez-vous'}, a.status === 429 ? 503 : 403);
+  const d9 = x => String(x || '').replace(/\D/g, '').slice(-9);
+  const telsOf = p => [...new Set((JSON.stringify([p.customer, p.recipient, p.phone, p.customerPhone]) || '').match(/\+?\d[\d ]{8,14}/g) || [])].map(d9).filter(x => x.length === 9);
+  const view = p => { const c = p.customer || p.recipient || {}, am = [p.amount, p.totalAmount, p.codAmount].find(x => x != null && Number.isFinite(Number(x)));
+    return {parcelId: p.id, tracking: p.trackingNumber || '', name: String(c.name || p.customerName || c.fullName || ''), tels: telsOf(p), amount: am == null ? null : Number(am), at: p.createdAt || '',
+      state: (p.state && (p.state.description || p.state.name)) || '', stage: p.isReturn === true ? 'returned' : stageOf(p.state) || 'created', ext: String(p.externalId || '')}; };
+  let l = [];
+  if(b.tracking){
+    const t = String(b.tracking).trim().slice(0, 60);
+    if(!/^[\w-]{5,60}$/.test(t)) return json({ok: false, error: 'N° de suivi incorrect'}, 400);
+    try{ const p = await zr(env, '/parcels/' + encodeURIComponent(t)); if(p && p.id) l = [p]; }catch(e){ if(e.status !== 404 && e.status !== 400) throw e; }
+  }else{
+    const tel = d9(b.phone); if(tel.length !== 9) return json({ok: false, error: 'Téléphone incorrect'}, 400);
+    const search = async x => { const r = await zr(env, '/parcels/search', {method: 'POST', body: JSON.stringify({pageNumber: 1, orderBy: ['createdAt desc'], ...x})}); return (r && (r.items || r.data)) || []; };
+    // par le numéro ; si ZR ne cherche pas dans les téléphones : dans les 200 derniers colis
+    l = (await search({keyword: tel, pageSize: 20}).catch(() => [])).filter(p => telsOf(p).includes(tel));
+    if(!l.length) l = (await search({pageSize: 200})).filter(p => telsOf(p).includes(tel));
+    l = l.slice(0, 6);
+  }
+  // fiche complète (la liste de ZR peut être résumée) puis : déjà rattaché à une autre commande de l'app ?
+  const out = [];
+  for(const p of l){
+    let v = view(p); if(!b.tracking && (v.amount == null || !v.tracking || !v.name)) v = view(await zr(env, '/parcels/' + p.id).catch(() => p));
+    if(v.stage === 'cancelled') continue;
+    const o = (await ordersWhere({fieldFilter: {field: {fieldPath: 'zr.parcelId'}, op: 'EQUAL', value: {stringValue: v.parcelId}}}, 1))[0];
+    v.used = o ? {id: o.id, name: (o.customer || {}).name || ''} : null; out.push(v);
+  }
+  return json({ok: true, list: out});
+}
+
 /* ---------- Envoi d'une commande (idempotent + verrou) ---------- */
 async function sendOrder(env, id, force, auto){
   const o = await getOrder(id);
@@ -2190,6 +2225,7 @@ export default {
         if(!b || !b.fileUrl) return json({ok: false, error: 'ZR n\'a pas généré le PDF'}, 502);
         return json({ok: true, url: b.fileUrl, count: trackings.length, failed: b.failedTrackingNumbers || []});
       }
+      if(path === '/find') return await findParcels(env, body);
       if(!id) return json({ok: false, error: 'id manquant'}, 400);
       if(path === '/send') return json(await sendOrder(env, id, !!body.force));
       if(path === '/track'){
