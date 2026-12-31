@@ -1754,7 +1754,7 @@ function obf(s){ return btoa(unescape(encodeURIComponent(s))); }
 
 // Redimensionne/compresse une image avant de la stocker (Firestore limite chaque document à ~1 Mo)
 function compressImage(file, maxDim, quality){
-  maxDim = maxDim || 1200; quality = quality || 0.85;   // photos nettes (catalogue / Shopify) ; la miniature est faite à part
+  maxDim = maxDim || 1200; quality = quality || 0.85;   // photos nettes (catalogue) ; la miniature est faite à part
   return new Promise((resolve, reject)=>{
     const reader = new FileReader();
     reader.onload = (e)=>{
@@ -1806,7 +1806,6 @@ function startProductsListener(){
       // données confirmées par le serveur : seulement là on publie / synchronise / alerte
       productsSynced = true; productsSyncWaiters.splice(0).forEach(f=>f());
       scheduleStockLight();
-      if(window.shopifyAutoSync) window.shopifyAutoSync();
       detectNewRuptures();
     }
     refreshCurrentInventoryView();
@@ -3799,7 +3798,7 @@ function renderColorsGrid(){
       ${(isAdmin && !isOrderContext) ? `
       <div class="color-extra cset-wrap ${csetOpen.has(i)?'open':''}" style="margin-top:0;padding:10px;border-top:1px solid var(--line);">
         <button class="full" style="width:100%;margin-bottom:10px;" onclick="setVitrineColor(${i})">⭐ Mettre en vitrine</button>
-        <label>Nom de la couleur (Shopify)</label>
+        <label>Nom de la couleur</label>
         <div class="manual-row name-row" style="margin-bottom:10px;">
           <input type="text" id="color-name-${i}" value="${escapeHtml(c.name||'')}" placeholder="ex : أحمر">
           <button onclick="aiNameColor(${i})" title="Nommer avec l'IA">✨</button>
@@ -3876,7 +3875,7 @@ function renderColorsGrid(){
     });
   }
 }
-// ---------- Nom des couleurs (envoyé à Shopify) ----------
+// ---------- Nom des couleurs ----------
 function colorNameUsed(p, name, exceptIdx){
   if(exceptIdx !== -1 && p.colorName === name) return true;
   return (p.colors||[]).some((c,k)=> k !== exceptIdx && c.name === name);
@@ -3906,7 +3905,7 @@ async function aiNameOne(p, idx){
   return n;
 }
 function aiReady(){
-  if(typeof window.aiColorName !== 'function' || !window.shopifyReady || !window.shopifyReady()){ toast('Configurez d\'abord Shopify (relais)', true); return false; }
+  if(typeof window.aiColorName !== 'function' || !window.colorAiReady || !window.colorAiReady()){ toast('IA des couleurs non activée sur ce téléphone', true); return false; }
   return true;
 }
 async function aiNameColor(idx){
@@ -4135,7 +4134,7 @@ document.getElementById('ac-color-save').addEventListener('click', async ()=>{
   toast(addedCount > 1 ? addedCount+' couleurs ajoutées' : 'Couleur ajoutée');
   pendingColorImages = [];
   // l'IA donne un nom aux nouvelles couleurs (en arrière-plan)
-  if(typeof window.aiColorName === 'function' && window.shopifyReady && window.shopifyReady()){
+  if(typeof window.aiColorName === 'function' && window.colorAiReady && window.colorAiReady()){
     (async ()=>{
       let done = 0;
       for(let k = p.colors.length - addedCount; k < p.colors.length; k++){
@@ -6860,7 +6859,7 @@ document.getElementById('text-import-btn').addEventListener('click', ()=>{
 
 boot();
 </script>
-<script src="shopify-sync.js"></script>
+<script src="color-ai.js"></script>
 <script src="zr-bureaux.js"></script>
 <script src="zr-sync.js"></script>
 <script src="app-update.js"></script>
